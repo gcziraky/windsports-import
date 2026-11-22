@@ -18,6 +18,19 @@ class Steps(unittest.TestCase):
         self.assertEqual(q['leftlon'], ['13']); self.assertEqual(q['toplat'], ['51'])
 
 
+class Inventory(unittest.TestCase):
+    def test_byte_ranges_of_the_needed_fields(self):
+        idx = '\n'.join([
+            '1:0:d=2026112200:PRMSL:mean sea level:6 hour fcst:',
+            '2:100:d=2026112200:TMP:500 mb:6 hour fcst:',
+            '3:200:d=2026112200:GUST:surface:6 hour fcst:',
+            '4:300:d=2026112200:APCP:surface:0-6 hour acc fcst:',
+            '5:400:d=2026112200:APCP:surface:5-6 hour acc fcst:',
+            '6:500:d=2026112200:UGRD:10 m above ground:6 hour fcst:',
+            '7:600:d=2026112200:TCDC:entire atmosphere:0-6 hour ave fcst:'])
+        self.assertEqual(gfs.ranges(idx), [(0, 99), (200, 299), (500, 599), (600, None), (300, 399)])
+
+
 class Rain(unittest.TestCase):
     def test_six_hour_buckets_become_hourly_rates(self):
         steps = [0, 1, 2, 6, 7]

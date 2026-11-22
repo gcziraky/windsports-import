@@ -1,13 +1,13 @@
 """NOAA/NCEP GFS (0.25°) -> spot forecast package in the same shape as tools/icon.py, stored in
 KV under 'spots:GFS'. NOAA data are in the public domain (US Government work).
 
-The NOMADS grib filter cuts each forecast step down to the needed fields over a small box
-around Hungary, so every request returns a few kilobytes. Hourly steps to 120 h, then 3-hourly
-to MAX_STEP. NOMADS blocks clients that send too many requests, so requests are paced.
+The fields are read from NOAA's open-data copy on AWS (noaa-gfs-bdp-pds): for every step the
+.idx inventory gives the byte range of each needed field, and only those ranges are downloaded
+(NOMADS refuses many cloud IP addresses). Hourly steps to 120 h, then 3-hourly to MAX_STEP.
 
 Usage: python tools/gfs.py spots.json out.json [--run YYYYMMDDHH] [--max-step 240] [--skip-url URL ...]
 """
-import argparse, datetime as dt, json, math, os, sys, threading, time, urllib.error, urllib.parse, urllib.request
+import argparse, datetime as dt, re, json, math, os, sys, threading, time, urllib.error, urllib.parse, urllib.request
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from icon import Grid, r1, stored_runs  # regular lat-lon grid helpers shared with the ICON importer
@@ -15,13 +15,14 @@ from icon import Grid, r1, stored_runs  # regular lat-lon grid helpers shared wi
 MODEL = 'GFS'
 FILTER = 'https://nomads.ncep.noaa.gov/cgi-bin/filter_gfs_0p25.pl'
 PROD = 'https://nomads.ncep.noaa.gov/pub/data/nccf/com/gfs/prod'
+AWS = 'https://noaa-gfs-bdp-pds.s3.amazonaws.com'
 BOX = {'leftlon': 13, 'rightlon': 25, 'toplat': 51, 'bottomlat': 44}
 FIELDS = [('UGRD', '10_m_above_ground'), ('VGRD', '10_m_above_ground'), ('GUST', 'surface'),
           ('TMP', '2_m_above_ground'), ('TCDC', 'entire_atmosphere'), ('APCP', 'surface'),
           ('PRMSL', 'mean_sea_level'), ('CAPE', 'surface')]
 LAYERS = {'wind': ['u', 'v'], 'gust': ['gust'], 'temperature': ['t2m'], 'rain': ['apcp'], 'cloud': ['tcc'],
           'pressure': ['prmsl'], 'cape': ['cape']}
-PACE = 0.7  # seconds between request starts (NOMADS allows ~120 requests a minute)
+PACE = 0.0  # seconds between request starts (only needed for NOMADS)
 UA = {'User-Agent': 'windsports.hu NOAA GFS reader'}
 
 
@@ -41,7 +42,7 @@ def filter_url(run, step):
 _lock, _last = threading.Lock(), [0.0]
 
 
-def fetch(u, tries=5, method='GET'):
+def fetch(u, tries=5, method='GET', headers=None):
     err = None
     for attempt in range(tries):
         with _lock:
@@ -50,7 +51,7 @@ def fetch(u, tries=5, method='GET'):
                 time.sleep(wait)
             _last[0] = time.time()
         try:
-            with urllib.request.urlopen(urllib.request.Request(u, headers=UA, method=method), timeout=90) as r:
+            with urllib.request.urlopen(urllib.request.Request(u, headers={**UA, **(headers or {})}, method=method), timeout=90) as r:
                 return r.status, r.read()
         except urllib.error.HTTPError as e:
             if e.code == 404:
@@ -62,6 +63,39 @@ def fetch(u, tries=5, method='GET'):
     raise err
 
 
+def grib_url(run, step):
+    return f"{AWS}/gfs.{run.strftime('%Y%m%d')}/{run.strftime('%H')}/atmos/gfs.t{run.strftime('%H')}z.pgrb2.0p25.f{step:03d}"
+
+
+LEVELS = {'UGRD': '10 m above ground', 'VGRD': '10 m above ground', 'GUST': 'surface', 'TMP': '2 m above ground',
+          'TCDC': 'entire atmosphere', 'APCP': 'surface', 'PRMSL': 'mean sea level', 'CAPE': 'surface'}
+
+
+def ranges(idx_text):
+    """.idx inventory -> [(start, end_inclusive_or_None)] of the needed fields. For APCP the
+    accumulation with the earliest start is taken (the run-total one when the file has both)."""
+    rows = [l.split(':') for l in idx_text.strip().splitlines() if l.count(':') >= 6]
+    out, apcp = [], None
+    for k, f in enumerate(rows):
+        var, lev, desc = f[3], f[4], f[5]
+        if LEVELS.get(var) != lev:
+            continue
+        start = int(f[1]); end = int(rows[k + 1][1]) - 1 if k + 1 < len(rows) else None
+        if var == 'APCP':
+            m = re.match(r'(\d+)-\d+ hour acc', desc)
+            first = int(m.group(1)) if m else 10 ** 6
+            if apcp is None or first < apcp[0]:
+                apcp = (first, start, end)
+            continue
+        if var in [v for v, _ in out]:
+            continue
+        out.append((var, (start, end)))
+    rng = [r for _, r in out]
+    if apcp:
+        rng.append(apcp[1:])
+    return rng
+
+
 def latest_run(max_step, now=None):
     """Newest run whose last needed step is published."""
     now = now or dt.datetime.now(dt.timezone.utc)
@@ -69,8 +103,7 @@ def latest_run(max_step, now=None):
     run -= dt.timedelta(hours=run.hour % 6)
     last = steps(max_step)[-1]
     for _ in range(6):
-        u = f"{PROD}/gfs.{run.strftime('%Y%m%d')}/{run.strftime('%H')}/atmos/gfs.t{run.strftime('%H')}z.pgrb2.0p25.f{last:03d}.idx"
-        if fetch(u, tries=2, method='HEAD')[0] == 200:
+        if fetch(grib_url(run, last) + '.idx', tries=2)[0] == 200:
             return run
         run -= dt.timedelta(hours=6)
     raise SystemExit(MODEL + ': nincs teljes futás.')
@@ -194,12 +227,18 @@ def main(argv=None):
     import concurrent.futures as cf
 
     def job(step):
-        st, body = fetch(filter_url(run, step))
-        if st != 200 or not body.startswith(b'GRIB'):
-            raise RuntimeError(f'{step}h: HTTP {st}')
+        st, idx = fetch(grib_url(run, step) + '.idx')
+        if st != 200:
+            raise RuntimeError(f'{step}h idx: HTTP {st}')
+        body = b''
+        for a, b in ranges(idx.decode('utf-8', 'replace')):
+            st, part = fetch(grib_url(run, step), headers={'Range': f'bytes={a}-{"" if b is None else b}'})
+            if st not in (200, 206) or not part.startswith(b'GRIB'):
+                raise RuntimeError(f'{step}h: HTTP {st}')
+            body += part
         return step, decode(body, spots)
 
-    with cf.ThreadPoolExecutor(3) as pool:
+    with cf.ThreadPoolExecutor(8) as pool:
         for f in cf.as_completed([pool.submit(job, s) for s in step_list]):
             try:
                 step, fields = f.result()
