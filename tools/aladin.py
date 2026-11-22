@@ -133,9 +133,17 @@ class RegularGrid:
         self.lons = [round(self.lon + i * step, 6) for _ in range(self.ny) for i in range(self.nx)]
 
 
+def unit_xyz(lats, lons):
+    la, lo = np.radians(np.asarray(lats, dtype=np.float64)), np.radians(np.asarray(lons, dtype=np.float64))
+    return np.column_stack([np.cos(la) * np.cos(lo), np.cos(la) * np.sin(lo), np.sin(la)])
+
+
 def map_index(h, eccodes, grid):
-    near = eccodes.codes_grib_find_nearest_multiple(h, False, grid.lats, grid.lons)
-    return np.array([int(p.index) if p.distance <= NEAR_KM else -1 for p in near], dtype=np.int64)
+    """Nearest model point for every map point (k-d tree on the unit sphere); -1 outside the model area."""
+    from scipy.spatial import cKDTree
+    tree = cKDTree(unit_xyz(eccodes.codes_get_array(h, 'latitudes'), eccodes.codes_get_array(h, 'longitudes')))
+    dist, idx = tree.query(unit_xyz(grid.lats, grid.lons))
+    return np.where(dist * 6371.0 <= NEAR_KM, idx, -1).astype(np.int64)
 
 
 def read_file(path, spots, weights=None, probe=False, grid=None, map_idx=None):
