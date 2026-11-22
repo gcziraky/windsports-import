@@ -58,3 +58,28 @@ class Package(unittest.TestCase):
 
 if __name__ == '__main__':
     unittest.main()
+
+
+class Map(unittest.TestCase):
+    def test_grid_covers_the_map_area(self):
+        g = aladin.RegularGrid()
+        self.assertEqual((g.nx, g.ny), (297, 149)); self.assertEqual(len(g.lats), g.nx * g.ny)
+        self.assertEqual((g.lats[0], g.lons[0]), (49.0, 15.8)); self.assertAlmostEqual(g.lats[-1], 45.3); self.assertAlmostEqual(g.lons[-1], 23.2)
+
+    def test_map_layers_from_model_fields(self):
+        import numpy as np, gzip, json
+        g = aladin.RegularGrid(bbox={'south': 46.0, 'north': 46.025, 'west': 17.0, 'east': 17.025})
+        a = lambda *v: np.array(v, dtype=np.float32)
+        maps = {'speed': {0: a(5, 5, 5, np.nan), 1: a(10, 10, 10, 10)}, 'dir': {0: a(0, 90, 180, 270), 1: a(0, 0, 0, 0)},
+                'gust_u': {1: a(3, 3, 3, 3)}, 'gust_v': {1: a(4, 4, 4, 4)}, 't2m': {0: a(273.15, 283.15, 263.15, 273.15)},
+                'cloud': {0: a(0.5, 1, 0, 0.25)}, 'prec': {1: a(1, 2, 0, 0.5)}}
+        run = dt.datetime(2026, 11, 22, 0, tzinfo=dt.timezone.utc)
+        blob, cat = aladin.map_pack(run, [0, 1], maps, g)
+        self.assertEqual(cat['model'], 'ALADIN-CZ'); self.assertEqual(cat['layers']['wind']['times'], [0, 60])
+        doc = lambda layer, minutes: json.loads(gzip.decompress(blob[cat['chunks'][layer][str(minutes)][0]:][:cat['chunks'][layer][str(minutes)][1]]))
+        w = doc('wind', 0)['values']
+        self.assertEqual(w[0][:2], [-0.0, -5.0]); self.assertEqual(w[1][:3], [-5.0, -0.0, 5.0]); self.assertIsNone(w[0][3])
+        self.assertEqual(doc('gust', 60)['values'][0], [5.0] * 4)
+        self.assertEqual(doc('temperature', 0)['values'][0], [0.0, 10.0, -10.0, 0.0])
+        self.assertEqual(doc('cloud', 0)['values'][0], [50, 100, 0, 25])
+        self.assertEqual(doc('rain', 60)['values'][0], [1.0, 2.0, 0.0, 0.5])

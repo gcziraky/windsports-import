@@ -1,6 +1,6 @@
 name: ALADIN spot forecast
 
-# ČHMÚ ALADIN 2,3 km nyílt adat (CC BY 4.0) → KV spots:ALADIN-CZ.
+# ČHMÚ ALADIN 2,3 km nyílt adat (CC BY 4.0) → KV spots:ALADIN-CZ, térképrétegek az R2-ben.
 # Ütemezve óránként (nyilvános repóban az Actions ingyenes); a windsports.hu Worker forrásfigyelője
 # is el tudja indítani (workflow_dispatch), ha az adat elavult.
 on:
@@ -36,7 +36,7 @@ jobs:
           mkdir -p out
           SKIP=
           if [ "${{ github.event_name }}" = schedule ]; then SKIP="--skip-url https://windsports.hu/api/spots/forecast?model=ALADIN-CZ --skip-url https://windsports-staging.gcziraky.workers.dev/api/spots/forecast?model=ALADIN-CZ"; fi
-          python tools/aladin.py spots.json out/ALADIN-CZ.json $SKIP
+          python tools/aladin.py spots.json out/ALADIN-CZ.json --map out/ALADIN-CZ.map $SKIP
       - name: Store in staging
         if: hashFiles('out/*') != ''
         env:

@@ -1,6 +1,6 @@
 name: GFS spot forecast
 
-# NOAA/NCEP GFS 0,25° (közkincs) → KV spots:GFS.
+# NOAA/NCEP GFS 0,25° (közkincs) → KV spots:GFS, térképrétegek az R2-ben.
 # Ütemezve óránként (nyilvános repóban az Actions ingyenes); a windsports.hu Worker forrásfigyelője
 # is el tudja indítani (workflow_dispatch), ha az adat elavult.
 on:
@@ -36,7 +36,7 @@ jobs:
           mkdir -p out
           SKIP=
           if [ "${{ github.event_name }}" = schedule ]; then SKIP="--skip-url https://windsports.hu/api/spots/forecast?model=GFS --skip-url https://windsports-staging.gcziraky.workers.dev/api/spots/forecast?model=GFS"; fi
-          python tools/gfs.py spots.json out/GFS.json $SKIP
+          python tools/gfs.py spots.json out/GFS.json --map out/GFS.map $SKIP
       - name: Store in staging
         if: hashFiles('out/*') != ''
         env:

@@ -9,7 +9,10 @@ spots outside the model area (or too close to its edge) are left out.
 
 Usage: python tools/aladin.py spots.json out.json [--run YYYYMMDDHH] [--skip-url URL ...] [--probe]
 """
-import argparse, bz2, concurrent.futures as cf, datetime as dt, json, math, os, re, shutil, sys, tempfile, time, urllib.error, urllib.request
+import argparse, bz2, numpy as np, concurrent.futures as cf, datetime as dt, json, math, os, re, shutil, sys, tempfile, time, urllib.error, urllib.request
+
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+import mapgrid
 
 MODEL = 'ALADIN-CZ'
 BASE = 'https://opendata.chmi.cz/meteorology/weather/nwp_aladin/Lambert_2.3km'
@@ -118,10 +121,27 @@ def step_hours(h, eccodes):
     return int(eccodes.codes_get(h, 'endStep'))
 
 
-def read_file(path, spots, weights=None, probe=False):
-    """Decompressed GRIB file -> (weights, {step: [value per spot]})."""
+class RegularGrid:
+    """Regular lat-lon map grid over the map area (rows north to south), filled from the Lambert grid
+    by nearest neighbour: at 0.025° (about 2-2.8 km) it is as fine as the model itself."""
+
+    def __init__(self, bbox=mapgrid.BBOX, step=0.025):
+        self.ny = int(round((bbox['north'] - bbox['south']) / step)) + 1
+        self.nx = int(round((bbox['east'] - bbox['west']) / step)) + 1
+        self.lat, self.lon, self.dy, self.dx = bbox['north'], bbox['west'], step, step
+        self.lats = [round(self.lat - j * step, 6) for j in range(self.ny) for _ in range(self.nx)]
+        self.lons = [round(self.lon + i * step, 6) for _ in range(self.ny) for i in range(self.nx)]
+
+
+def map_index(h, eccodes, grid):
+    near = eccodes.codes_grib_find_nearest_multiple(h, False, grid.lats, grid.lons)
+    return np.array([int(p.index) if p.distance <= NEAR_KM else -1 for p in near], dtype=np.int64)
+
+
+def read_file(path, spots, weights=None, probe=False, grid=None, map_idx=None):
+    """Decompressed GRIB file -> (weights, {step: [value per spot]}, map index, {step: map values})."""
     import eccodes  # only needed in the importer job, not in the unit tests
-    values = {}
+    values, maps = {}, {}
     with open(path, 'rb') as f:
         while True:
             h = eccodes.codes_grib_new_from_file(f)
@@ -138,9 +158,17 @@ def read_file(path, spots, weights=None, probe=False):
                         lats, lons = eccodes.codes_get_array(h, 'latitudes'), eccodes.codes_get_array(h, 'longitudes')
                         print('kiterjedés: lat', round(float(min(lats)), 2), '–', round(float(max(lats)), 2),
                               'lon', round(float(min(lons)), 2), '–', round(float(max(lons)), 2))
+                if grid is not None and map_idx is None:
+                    map_idx = map_index(h, eccodes, grid)
                 step = step_hours(h, eccodes)
                 missing = eccodes.codes_get(h, 'missingValue')
                 vals = eccodes.codes_get_values(h)
+                if map_idx is not None:
+                    arr = np.asarray(vals, dtype=np.float32)
+                    arr[arr == missing] = np.nan
+                    m = arr[np.maximum(map_idx, 0)]
+                    m[map_idx < 0] = np.nan
+                    maps[step] = m
                 row = []
                 for w in weights:
                     if w is None:
@@ -154,7 +182,7 @@ def read_file(path, spots, weights=None, probe=False):
                 values[step] = row
             finally:
                 eccodes.codes_release(h)
-    return weights, values
+    return weights, values, map_idx, maps
 
 
 def r1(v):
@@ -206,6 +234,34 @@ def package(run, steps, data, spots, failures, spots_key):
     }
 
 
+def map_pack(run, steps, maps, grid):
+    """maps[var][step] -> numpy arrays on the regular grid; same layers and units as the other models."""
+    pack = mapgrid.MapPack(MODEL, run, grid)
+    m = lambda var, st: (maps.get(var) or {}).get(st)
+    for k, st in enumerate(steps):
+        minutes = st * 60
+        sp, d = m('speed', st), m('dir', st)
+        if sp is not None and d is not None:
+            rad = np.radians(d)
+            pack.add('wind', minutes, [(-sp * np.sin(rad)).tolist(), (-sp * np.cos(rad)).tolist()])
+        gu, gv = m('gust_u', st), m('gust_v', st)
+        if st and gu is not None and gv is not None:
+            pack.add('gust', minutes, [np.hypot(gu, gv).tolist()])
+        t = m('t2m', st)
+        if t is not None:
+            pack.add('temperature', minutes, [(t - 273.15).tolist()])
+        c = m('cloud', st)
+        if c is not None:
+            pack.add('cloud', minutes, [(np.clip(c * 100 if np.nanmax(c) <= 1.0001 else c, 0, 100)).tolist()])
+        if k:
+            total, prev = m('prec', st), m('prec', steps[k - 1])
+            if prev is None and steps[k - 1] == 0:
+                prev = np.zeros_like(total) if total is not None else None
+            if total is not None and prev is not None:
+                pack.add('rain', minutes, [np.maximum(0.0, (total - prev) / (st - steps[k - 1])).tolist()])
+    return pack.build()
+
+
 def stored_runs(urls):
     runs = []
     for u in urls:
@@ -221,6 +277,7 @@ def main(argv=None):
     ap = argparse.ArgumentParser()
     ap.add_argument('spots'); ap.add_argument('out')
     ap.add_argument('--run'); ap.add_argument('--probe', action='store_true', help='print the grid and the covered spots')
+    ap.add_argument('--map', help='write the map layers to <MAP>.bin / <MAP>.json')
     ap.add_argument('--skip-url', action='append', default=[],
                     help='overview API of a target site; nothing is done when every target already has the run')
     a = ap.parse_args(argv)
@@ -243,7 +300,9 @@ def main(argv=None):
 
     # The wind speed file first: its grid decides which spots are inside the model area.
     first = get('CLSWIND_SPEED')
-    weights, speed = read_file(first, spots, probe=a.probe)
+    grid = RegularGrid() if a.map else None
+    weights, speed, map_idx, speed_map = read_file(first, spots, probe=a.probe, grid=grid)
+    maps = {'speed': speed_map}
     os.remove(first)
     inside = [s for s, w in zip(spots, weights) if w is not None]
     print(MODEL, rid, len(inside), '/', len(spots), 'spot a modellterületen;', 'kimarad:', [s['id'] for s, w in zip(spots, weights) if w is None][:20])
@@ -254,7 +313,10 @@ def main(argv=None):
     def job(var):
         path = get(var)
         try:
-            return var, read_file(path, inside, keep)[1]
+            _, values, _, mp = read_file(path, inside, keep, grid=grid, map_idx=map_idx)
+            if grid is not None:
+                maps[VARS[var]] = mp
+            return var, values
         finally:
             os.remove(path)
 
@@ -271,6 +333,10 @@ def main(argv=None):
         raise SystemExit('Hiányzó szélmező: ' + '; '.join(failures))
     pack = package(run, steps, data, inside, failures, meta['spotsKey'])
     json.dump(pack, open(a.out, 'w', encoding='utf-8'), separators=(',', ':'), ensure_ascii=False)
+    if grid is not None:
+        blob, cat = map_pack(run, steps, maps, grid)
+        mapgrid.write(a.map, blob, cat)
+        print('térkép:', grid.nx, '×', grid.ny, 'pont,', len(blob), 'byte')
     print(MODEL, rid, len(steps), 'lépés', steps[:3], '…', steps[-3:], '· hibák:', failures[:5], '·', round(time.time() - t0), 's')
     if a.probe and inside:
         s = inside[0]['id']

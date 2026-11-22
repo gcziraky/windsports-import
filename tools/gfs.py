@@ -10,7 +10,8 @@ Usage: python tools/gfs.py spots.json out.json [--run YYYYMMDDHH] [--max-step 24
 import argparse, datetime as dt, re, json, math, os, sys, threading, time, urllib.error, urllib.parse, urllib.request
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
-from icon import Grid, r1, stored_runs  # regular lat-lon grid helpers shared with the ICON importer
+from icon import Grid, r1, stored_runs
+import mapgrid  # regular lat-lon grid helpers shared with the ICON importer
 
 MODEL = 'GFS'
 FILTER = 'https://nomads.ncep.noaa.gov/cgi-bin/filter_gfs_0p25.pl'
@@ -120,8 +121,8 @@ def name_of(short):
     return None
 
 
-def decode(body, spots):
-    """One filtered GRIB2 file (several messages) -> {name: (values per spot, startStep, endStep)}."""
+def decode(body, spots, want_map=False):
+    """One GRIB2 byte string (several messages) -> {name: (values per spot, startStep, endStep, map values or None)}."""
     import eccodes  # only needed in the importer job, not in the unit tests
     out, pos = {}, 0
     while pos < len(body):
@@ -144,11 +145,48 @@ def decode(body, spots):
                     if v != missing and math.isfinite(v):
                         acc += v * w; wsum += w
                 row.append(acc / wsum if wsum > 0.5 else None)
+            mapvals = None
+            if want_map:
+                crop = grid.crop(1)
+                mapvals = [None if v == missing else float(v) for v in crop.take(vals, grid.ni)]
+                CROP[0] = crop
             eccodes.codes_set(h, 'stepUnits', 'h')
-            out[name] = (row, int(eccodes.codes_get(h, 'startStep')), int(eccodes.codes_get(h, 'endStep')))
+            out[name] = (row, int(eccodes.codes_get(h, 'startStep')), int(eccodes.codes_get(h, 'endStep')), mapvals)
         finally:
             eccodes.codes_release(h)
     return out
+
+
+CROP = [None]  # map window of the global grid (the same for every message)
+
+
+def map_pack(run, step_list, data, crop):
+    """data[step][name] -> (spot values, start, end, map values); same layers and units as the other models."""
+    pack = mapgrid.MapPack(MODEL, run, crop)
+    m = lambda st, name: (data.get(st, {}).get(name) or (None, 0, 0, None))[3]
+    for st in step_list:
+        minutes = st * 60
+        if m(st, 'u') and m(st, 'v'):
+            pack.add('wind', minutes, [m(st, 'u'), m(st, 'v')])
+        if st and m(st, 'gust'):
+            pack.add('gust', minutes, [m(st, 'gust')])
+        if m(st, 't2m'):
+            pack.add('temperature', minutes, [[None if x is None else x - 273.15 for x in m(st, 't2m')]])
+        if st and m(st, 'tcc'):
+            pack.add('cloud', minutes, [m(st, 'tcc')])
+    # Rain: the same bucket logic as for the spots, point by point.
+    n = crop.nx * crop.ny
+    per_point = []
+    for i in range(n):
+        series = []
+        for st in step_list:
+            item = data.get(st, {}).get('apcp')
+            series.append(None if item is None or item[3] is None else (item[1], item[2], item[3][i]))
+        per_point.append(rain_rates(series, step_list))
+    for k, st in enumerate(step_list):
+        if k:
+            pack.add('rain', st * 60, [[per_point[i][k] for i in range(n)]])
+    return pack.build()
 
 
 def rain_rates(series, step_list):
@@ -216,6 +254,7 @@ def main(argv=None):
     ap.add_argument('spots'); ap.add_argument('out')
     ap.add_argument('--run'); ap.add_argument('--max-step', type=int, default=240)
     ap.add_argument('--skip-url', action='append', default=[])
+    ap.add_argument('--map', help='write the map layers to <MAP>.bin / <MAP>.json')
     a = ap.parse_args(argv)
     meta = json.load(open(a.spots, encoding='utf-8'))
     run = (dt.datetime.strptime(a.run, '%Y%m%d%H').replace(tzinfo=dt.timezone.utc) if a.run else latest_run(a.max_step))
@@ -236,7 +275,7 @@ def main(argv=None):
             if st not in (200, 206) or not part.startswith(b'GRIB'):
                 raise RuntimeError(f'{step}h: HTTP {st}')
             body += part
-        return step, decode(body, spots)
+        return step, decode(body, spots, want_map=bool(a.map))
 
     with cf.ThreadPoolExecutor(8) as pool:
         for f in cf.as_completed([pool.submit(job, s) for s in step_list]):
@@ -249,6 +288,10 @@ def main(argv=None):
         raise SystemExit(f'Túl sok hiányzó lépés: {len(step_list) - len(data)} / {len(step_list)}; {failures[:5]}')
     pack = package(run, step_list, data, spots, failures, meta['spotsKey'])
     json.dump(pack, open(a.out, 'w', encoding='utf-8'), separators=(',', ':'), ensure_ascii=False)
+    if a.map and CROP[0] is not None:
+        blob, cat = map_pack(run, step_list, data, CROP[0])
+        mapgrid.write(a.map, blob, cat)
+        print('térkép:', CROP[0].nx, '×', CROP[0].ny, 'pont,', len(blob), 'byte')
     s0 = spots[0]['id']
     print(MODEL, rid, len(step_list), 'lépés,', len(spots), 'spot, hibák:', len(failures), failures[:3], '·', round(time.time() - t0), 's')
     print('minta', s0, pack['spots'][s0]['wind']['speed'][:8], pack['spots'][s0]['gust'][:8], pack['spots'][s0]['rain'][:8])

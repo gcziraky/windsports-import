@@ -61,3 +61,22 @@ class Package(unittest.TestCase):
 
 if __name__ == '__main__':
     unittest.main()
+
+
+class Map(unittest.TestCase):
+    def test_map_layers(self):
+        import gzip, json, mapgrid
+        crop = mapgrid.Crop([47.25, 47.0], [18.0, 18.25])
+        run = dt.datetime(2026, 11, 22, 0, tzinfo=dt.timezone.utc)
+        data = {0: {'u': ([0], 0, 0, [1, 2, 3, 4]), 'v': ([0], 0, 0, [0, 0, 0, 0]), 't2m': ([0], 0, 0, [273.15] * 4)},
+                1: {'u': ([0], 0, 1, [1, 1, 1, 1]), 'v': ([0], 0, 1, [1, 1, 1, 1]), 'gust': ([0], 0, 1, [5, 5, 5, None]),
+                    'tcc': ([0], 0, 1, [10, 20, 30, 40]), 'apcp': ([0], 0, 1, [1.0, 0, 0, 2.0])},
+                2: {'apcp': ([0], 0, 2, [3.0, 0, 0, 2.0])}}
+        blob, cat = gfs.map_pack(run, [0, 1, 2], data, crop)
+        doc = lambda layer, minutes: json.loads(gzip.decompress(blob[cat['chunks'][layer][str(minutes)][0]:][:cat['chunks'][layer][str(minutes)][1]]))
+        self.assertEqual(cat['model'], 'GFS'); self.assertEqual((cat['grid']['nx'], cat['grid']['ny']), (2, 2))
+        self.assertEqual(doc('wind', 0)['values'][0], [1.0, 2.0, 3.0, 4.0])
+        self.assertEqual(doc('gust', 60)['values'][0], [5.0, 5.0, 5.0, None])
+        self.assertEqual(doc('rain', 60)['values'][0], [1.0, 0.0, 0.0, 2.0])
+        self.assertEqual(doc('rain', 120)['values'][0], [2.0, 0.0, 0.0, 0.0])
+        self.assertEqual(doc('temperature', 0)['values'][0], [0.0] * 4)
