@@ -270,8 +270,8 @@ def main(argv=None):
         if st != 200:
             raise RuntimeError(f'{step}h idx: HTTP {st}')
         body = b''
-        for a, b in ranges(idx.decode('utf-8', 'replace')):
-            st, part = fetch(grib_url(run, step), headers={'Range': f'bytes={a}-{"" if b is None else b}'})
+        for lo, hi in ranges(idx.decode('utf-8', 'replace')):
+            st, part = fetch(grib_url(run, step), headers={'Range': f'bytes={lo}-{"" if hi is None else hi}'})
             if st not in (200, 206) or not part.startswith(b'GRIB'):
                 raise RuntimeError(f'{step}h: HTTP {st}')
             body += part
