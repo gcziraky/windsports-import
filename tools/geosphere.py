@@ -1,4 +1,4 @@
-"""GeoSphere Austria AROME 1 km (Data Hub dataset nwp-v2-1h-1km, CC BY 4.0) -> spot package
+"""GeoSphere Austria C-LAEF AlpeAdria 1 km (Data Hub dataset nwp-v2-1h-1km, CC BY 4.0) -> spot package
 'spots:AROME-AT' (same shape as src/forecast.mjs extractSpotForecast()) and map layers.
 
 The grid API answers NetCDF for a lat/lon box. A request may hold at most 10 million values
@@ -15,7 +15,7 @@ import mapgrid
 API = 'https://dataset.api.hub.geosphere.at/v1/grid/forecast/nwp-v2-1h-1km'
 PARAMS = ['10u', '10v', '10fg', '2t', '2r', 'tcc', 'tp', 'msl', 'cape']
 EAST_LIMIT = 22.5  # the dataset ends at 22.57°E; a larger box is refused
-MAP_STRIDE = 3  # ~3 km on the map; the spots use the full 1 km grid
+MAP_STRIDE = 1  # full 1 km grid on the map too
 UA = {'User-Agent': 'windsports.hu GeoSphere open-data reader'}
 LAYERS = {'wind': ['10u', '10v'], 'gust': ['10fg'], 'temperature': ['2t'], 'rain': ['tp'], 'cloud': ['tcc'],
           'pressure': ['msl'], 'dewpoint': ['2t', '2r'], 'cape': ['cape']}
@@ -124,7 +124,7 @@ def package(run, leads, series, spots, spots_key, failures):
                   'pressure': 'hPa', 'cape': 'J/kg'},
         'layers': {k: {'times': [int(h * 60) for h in leads], 'variables': v} for k, v in LAYERS.items()},
         'spots': result, 'files': len(PARAMS) * 2, 'failures': failures,
-        'source': 'GeoSphere Austria, AROME 1 km (nwp-v2-1h-1km), CC BY 4.0',
+        'source': 'GeoSphere Austria, C-LAEF 1 km (nwp-v2-1h-1km), CC BY 4.0',
     }
 
 
