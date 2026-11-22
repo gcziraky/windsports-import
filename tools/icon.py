@@ -23,7 +23,7 @@ MODELS = {
     'ICON-EU': {'dir': 'icon-eu', 'runs': range(0, 24, 6), 'steps': list(range(0, 79)) + list(range(81, 121, 3)),
                 'file': 'icon-eu_europe_regular-lat-lon_single-level_{run}_{step:03d}_{VAR}.grib2.bz2'},
 }
-MAP_VARS = {'u_10m', 'v_10m', 'vmax_10m', 't_2m', 'tot_prec', 'clct'}
+MAP_VARS = {'u_10m', 'v_10m', 'vmax_10m', 't_2m', 'tot_prec', 'clct', 'pmsl'}
 MAP_STRIDE = {'ICON-D2': 2, 'ICON-EU': 1}  # ICON-D2 map at 0.04° (~4 km), ICON-EU at its native 0.0625°
 MARGIN = 0.3  # degrees kept away from the edge of a limited-area grid
 DATA_MARGIN = 0.12  # ~9 km (4 ICON-D2 grid cells) of data required around a spot
@@ -179,6 +179,8 @@ def map_pack(model, run, step_list, maps, crop):
             pack.add('temperature', minutes, [[None if v is None else v - 273.15 for v in g('t_2m')]])
         if g('clct'):
             pack.add('cloud', minutes, [g('clct')])
+        if g('pmsl'):
+            pack.add('pressure', minutes, [[None if v is None else v / 100 for v in g('pmsl')]])
         prev = maps['tot_prec'].get(step_list[k - 1]) if k else None
         if prev and g('tot_prec'):
             hours = step - step_list[k - 1]

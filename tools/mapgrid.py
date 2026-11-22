@@ -8,15 +8,18 @@ Worker serves a field with a single ranged R2 read. One object and one KV write 
 the write count low.
 
 Units in the stored fields: wind and gust m/s (u/v components for wind), temperature °C,
-rain mm/h (mean rate of the period ending at the time step), cloud %.
+rain mm/h (mean rate of the period ending at the time step), cloud %, pressure hPa (mean sea
+level), wind850 m/s (u/v at the 850 hPa level, about 1500 m).
 """
 import datetime as dt, gzip, json, math
 
 # Map area: Hungary with a margin, plus Fertő and the Slovak spots.
 BBOX = {'south': 45.3, 'north': 49.0, 'west': 15.8, 'east': 23.2}
-LAYER_VARIABLES = {'wind': ['u10', 'v10'], 'gust': ['gust'], 'temperature': ['t2m'], 'rain': ['rate'], 'cloud': ['tcc']}
-LAYER_UNITS = {'wind': ['m s-1', 'm s-1'], 'gust': ['m s-1'], 'temperature': ['degC'], 'rain': ['mm h-1'], 'cloud': ['%']}
-DIGITS = {'wind': 1, 'gust': 1, 'temperature': 1, 'rain': 2, 'cloud': 0}
+LAYER_VARIABLES = {'wind': ['u10', 'v10'], 'gust': ['gust'], 'temperature': ['t2m'], 'rain': ['rate'], 'cloud': ['tcc'],
+                   'pressure': ['msl'], 'wind850': ['u850', 'v850']}
+LAYER_UNITS = {'wind': ['m s-1', 'm s-1'], 'gust': ['m s-1'], 'temperature': ['degC'], 'rain': ['mm h-1'], 'cloud': ['%'],
+               'pressure': ['hPa'], 'wind850': ['m s-1', 'm s-1']}
+DIGITS = {'wind': 1, 'gust': 1, 'temperature': 1, 'rain': 2, 'cloud': 0, 'pressure': 1, 'wind850': 1}
 
 
 class Crop:

@@ -81,7 +81,7 @@ def weights(lat, lon, ni, nj, lat0, lon0, d=0.1):
     return pts
 
 
-MAP_PARAMS = {'10u', '10v', '10fg', '2t', 'tp', 'tcc'}
+MAP_PARAMS = {'10u', '10v', '10fg', '2t', 'tp', 'tcc', 'msl'}
 _crop = {}
 
 
@@ -200,6 +200,8 @@ def map_pack(run, step_list, maps):
             pack.add('temperature', minutes, [[None if v is None else v - 273.15 for v in m['2t']]])
         if 'tcc' in m:
             pack.add('cloud', minutes, [[None if v is None else v * 100 for v in m['tcc']]])
+        if 'msl' in m:
+            pack.add('pressure', minutes, [[None if v is None else v / 100 for v in m['msl']]])
         prev = maps.get(step_list[k - 1], {}).get('tp') if k else None
         if k and prev and 'tp' in m:
             hours = step - step_list[k - 1]

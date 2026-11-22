@@ -68,8 +68,9 @@ def grib_url(run, step):
     return f"{AWS}/gfs.{run.strftime('%Y%m%d')}/{run.strftime('%H')}/atmos/gfs.t{run.strftime('%H')}z.pgrb2.0p25.f{step:03d}"
 
 
-LEVELS = {'UGRD': '10 m above ground', 'VGRD': '10 m above ground', 'GUST': 'surface', 'TMP': '2 m above ground',
-          'TCDC': 'entire atmosphere', 'APCP': 'surface', 'PRMSL': 'mean sea level', 'CAPE': 'surface'}
+LEVELS = {'UGRD': {'10 m above ground', '850 mb'}, 'VGRD': {'10 m above ground', '850 mb'}, 'GUST': {'surface'},
+          'TMP': {'2 m above ground'}, 'TCDC': {'entire atmosphere'}, 'APCP': {'surface'}, 'PRMSL': {'mean sea level'},
+          'CAPE': {'surface'}}
 
 
 def ranges(idx_text):
@@ -79,7 +80,7 @@ def ranges(idx_text):
     out, apcp = [], None
     for k, f in enumerate(rows):
         var, lev, desc = f[3], f[4], f[5]
-        if LEVELS.get(var) != lev:
+        if lev not in LEVELS.get(var, ()):
             continue
         start = int(f[1]); end = int(rows[k + 1][1]) - 1 if k + 1 < len(rows) else None
         if var == 'APCP':
@@ -88,9 +89,9 @@ def ranges(idx_text):
             if apcp is None or first < apcp[0]:
                 apcp = (first, start, end)
             continue
-        if var in [v for v, _ in out]:
+        if (var, lev) in [v for v, _ in out]:
             continue
-        out.append((var, (start, end)))
+        out.append(((var, lev), (start, end)))
     rng = [r for _, r in out]
     if apcp:
         rng.append(apcp[1:])
@@ -110,7 +111,7 @@ def latest_run(max_step, now=None):
     raise SystemExit(MODEL + ': nincs teljes futás.')
 
 
-KEYS = {('10u', 'UGRD'): 'u', ('10v', 'VGRD'): 'v', ('gust', 'GUST'): 'gust', ('2t', 'TMP'): 't2m',
+KEYS = {('10u', 'UGRD'): 'u', ('10v', 'VGRD'): 'v', ('u', 'UGRD'): 'u850', ('v', 'VGRD'): 'v850', ('gust', 'GUST'): 'gust', ('2t', 'TMP'): 't2m',
         ('tcc', 'TCDC'): 'tcc', ('tp', 'APCP'): 'apcp', ('prmsl', 'PRMSL'): 'prmsl', ('cape', 'CAPE'): 'cape'}
 
 
@@ -174,6 +175,10 @@ def map_pack(run, step_list, data, crop):
             pack.add('temperature', minutes, [[None if x is None else x - 273.15 for x in m(st, 't2m')]])
         if st and m(st, 'tcc'):
             pack.add('cloud', minutes, [m(st, 'tcc')])
+        if m(st, 'prmsl'):
+            pack.add('pressure', minutes, [[None if x is None else x / 100 for x in m(st, 'prmsl')]])
+        if m(st, 'u850') and m(st, 'v850'):
+            pack.add('wind850', minutes, [m(st, 'u850'), m(st, 'v850')])
     # Rain: the same bucket logic as for the spots, point by point.
     n = crop.nx * crop.ny
     per_point = []

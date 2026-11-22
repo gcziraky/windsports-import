@@ -165,7 +165,7 @@ def main(argv=None):
             for k, lead in enumerate(leads):
                 grid2d = data[k]
                 lead_vals[lead] = [bilinear(lats, lons, grid2d, s['lat'], s['lon']) for s in spots]
-                if p in ('10u', '10v', '10fg', '2t', 'tcc', 'tp'):
+                if p in ('10u', '10v', '10fg', '2t', 'tcc', 'tp', 'msl'):
                     maps.setdefault(lead, {})[p] = [None if not math.isfinite(v) else v for v in crop.take2d(grid2d)]
             time.sleep(0.5)
         per_param[p] = lead_vals
@@ -190,6 +190,8 @@ def main(argv=None):
                 mp.add('cloud', minutes, [m['tcc']])
             if lead and 'tp' in m:
                 mp.add('rain', minutes, [m['tp']])
+            if 'msl' in m:
+                mp.add('pressure', minutes, [[None if x is None else x / 100 for x in m['msl']]])
         blob, cat = mp.build()
         mapgrid.write(a.map, blob, cat)
         print('térkép:', crop.nx, '×', crop.ny, 'pont,', len(blob), 'byte')

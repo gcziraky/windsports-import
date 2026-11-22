@@ -1,3 +1,4 @@
+import unittest
 import datetime as dt, os, sys, unittest, urllib.parse
 
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), '..', 'tools'))
@@ -80,3 +81,16 @@ class Map(unittest.TestCase):
         self.assertEqual(doc('rain', 60)['values'][0], [1.0, 0.0, 0.0, 2.0])
         self.assertEqual(doc('rain', 120)['values'][0], [2.0, 0.0, 0.0, 0.0])
         self.assertEqual(doc('temperature', 0)['values'][0], [0.0] * 4)
+
+
+class Upper(unittest.TestCase):
+    def test_850_hpa_wind_is_requested_besides_10_m(self):
+        idx = "\n".join([
+            "1:0:d=2026112200:UGRD:10 m above ground:3 hour fcst:",
+            "2:100:d=2026112200:VGRD:10 m above ground:3 hour fcst:",
+            "3:200:d=2026112200:UGRD:850 mb:3 hour fcst:",
+            "4:300:d=2026112200:VGRD:850 mb:3 hour fcst:",
+            "5:400:d=2026112200:UGRD:500 mb:3 hour fcst:",
+            "6:500:d=2026112200:PRMSL:mean sea level:3 hour fcst:",
+            "7:600:d=2026112200:TMP:2 m above ground:3 hour fcst:"])
+        self.assertEqual(gfs.ranges(idx), [(0, 99), (100, 199), (200, 299), (300, 399), (500, 599), (600, None)])

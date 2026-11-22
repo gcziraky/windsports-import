@@ -258,6 +258,9 @@ def map_pack(run, steps, maps, grid):
         t = m('t2m', st)
         if t is not None:
             pack.add('temperature', minutes, [(t - 273.15).tolist()])
+        pr = m('pmsl', st)
+        if pr is not None:
+            pack.add('pressure', minutes, [(pr / 100).tolist()])
         c = m('cloud', st)
         if c is not None:
             pack.add('cloud', minutes, [(np.clip(c * 100 if np.nanmax(c) <= 1.0001 else c, 0, 100)).tolist()])
