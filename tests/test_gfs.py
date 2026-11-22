@@ -1,0 +1,50 @@
+import datetime as dt, os, sys, unittest, urllib.parse
+
+sys.path.insert(0, os.path.join(os.path.dirname(__file__), '..', 'tools'))
+import gfs
+
+
+class Steps(unittest.TestCase):
+    def test_hourly_then_three_hourly(self):
+        s = gfs.steps(240)
+        self.assertEqual(s[:3], [0, 1, 2]); self.assertIn(120, s); self.assertNotIn(121, s)
+        self.assertEqual(s[-2:], [237, 240]); self.assertEqual(len(s), 121 + 40)
+
+    def test_filter_url_asks_only_for_the_box_and_fields(self):
+        run = dt.datetime(2026, 11, 22, 6, tzinfo=dt.timezone.utc)
+        q = urllib.parse.parse_qs(urllib.parse.urlparse(gfs.filter_url(run, 7)).query)
+        self.assertEqual(q['file'], ['gfs.t06z.pgrb2.0p25.f007']); self.assertEqual(q['dir'], ['/gfs.20261122/06/atmos'])
+        self.assertEqual(q['var_UGRD'], ['on']); self.assertEqual(q['lev_10_m_above_ground'], ['on'])
+        self.assertEqual(q['leftlon'], ['13']); self.assertEqual(q['toplat'], ['51'])
+
+
+class Rain(unittest.TestCase):
+    def test_six_hour_buckets_become_hourly_rates(self):
+        steps = [0, 1, 2, 6, 7]
+        series = [None, (0, 1, 1.0), (0, 2, 3.0), (0, 6, 7.0), (6, 7, 0.5)]
+        self.assertEqual(gfs.rain_rates(series, steps), [0.0, 1.0, 2.0, 1.0, 0.5])
+
+    def test_three_hourly_part(self):
+        steps = [120, 123, 126]
+        series = [(114, 120, 6.0), (120, 123, 3.0), (120, 126, 3.0)]
+        self.assertEqual(gfs.rain_rates(series, steps), [0.0, 1.0, 0.0])
+
+    def test_a_missing_value_does_not_invent_rain(self):
+        self.assertEqual(gfs.rain_rates([None, None, (0, 2, 3.0)], [0, 1, 2]), [0.0, None, None])
+
+
+class Package(unittest.TestCase):
+    def test_wind_from_components(self):
+        run = dt.datetime(2026, 11, 22, 0, tzinfo=dt.timezone.utc)
+        data = {0: {'u': ([0.0], 0, 0), 'v': ([-5.0], 0, 0), 't2m': ([283.15], 0, 0)},
+                1: {'u': ([3.0], 0, 1), 'v': ([4.0], 0, 1), 'gust': ([9.04], 0, 1), 'tcc': ([40.0], 0, 1), 'prmsl': ([101500.0], 0, 1)}}
+        p = gfs.package(run, [0, 1], data, [{'id': 'x'}], [], 'k')
+        s = p['spots']['x']
+        self.assertEqual(s['wind']['speed'], [5.0, 5.0]); self.assertEqual(s['wind']['dir'], [0, 217])
+        self.assertEqual(s['gust'], [None, 9.0]); self.assertEqual(s['temperature'], [10.0, None])
+        self.assertEqual(s['cloud'], [None, 40.0]); self.assertEqual(s['pressure'], [None, 1015.0])
+        self.assertEqual(p['model'], 'GFS'); self.assertIn('public domain', p['source'])
+
+
+if __name__ == '__main__':
+    unittest.main()

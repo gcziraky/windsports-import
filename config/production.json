@@ -1,0 +1,17 @@
+{
+  "account_id": "71aa0af3c96629c5fb1bcfc5e2e01561",
+  "metadata": {
+    "bindings": [
+      {
+        "type": "kv_namespace",
+        "name": "CATALOG",
+        "namespace_id": "6067ab2b5573444ea1015552b3949bd3"
+      },
+      {
+        "type": "r2_bucket",
+        "name": "MAPS",
+        "bucket_name": "windsports-maps"
+      }
+    ]
+  }
+}

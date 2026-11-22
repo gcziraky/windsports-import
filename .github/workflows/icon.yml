@@ -1,0 +1,53 @@
+name: ICON spot forecast
+
+# DWD ICON-D2 és ICON-EU nyílt adat (CC BY 4.0) → KV spots:ICON-D2, spots:ICON-EU, térképrétegek az R2-ben.
+# Ütemezve óránként (nyilvános repóban az Actions ingyenes); a windsports.hu Worker forrásfigyelője
+# is el tudja indítani (workflow_dispatch), ha az adat elavult.
+on:
+  schedule:
+    - cron: '40 * * * *'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: icon
+  cancel-in-progress: false
+
+jobs:
+  import:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        model: [ICON-D2, ICON-EU]
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - run: pip install eccodes
+      - run: python -m unittest discover -s tests -p 'test_icon.py'
+      - name: Spot list from the live site
+        run: node tools/spots.mjs https://windsports.hu > spots.json
+      - name: Download ICON fields, extract the spots and the map layers
+        run: |
+          mkdir -p out
+          SKIP=
+          if [ "${{ github.event_name }}" = schedule ]; then SKIP="--skip-url https://windsports.hu/api/spots/forecast?model=${{ matrix.model }} --skip-url https://windsports-staging.gcziraky.workers.dev/api/spots/forecast?model=${{ matrix.model }}"; fi
+          python tools/icon.py ${{ matrix.model }} spots.json out/${{ matrix.model }}.json --map out/${{ matrix.model }}.map $SKIP
+      - name: Store in staging
+        if: hashFiles('out/*') != ''
+        env:
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+        run: node tools/store.mjs config/staging.json out
+      - name: Store in production
+        if: hashFiles('out/*') != ''
+        env:
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+        run: node tools/store.mjs config/production.json out
