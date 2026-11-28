@@ -36,7 +36,7 @@ jobs:
           mkdir -p out
           SKIP=
           if [ "${{ github.event_name }}" = schedule ]; then SKIP="--skip-url https://windsports.hu/api/catalog?model=AROME-AT --skip-url https://windsports-staging.gcziraky.workers.dev/api/catalog?model=AROME-AT"; fi
-          python tools/geosphere.py spots.json spots-AROME-AT.json --map out/AROME-AT.map $SKIP
+          python -u tools/geosphere.py spots.json spots-AROME-AT.json --map out/AROME-AT.map $SKIP
       - name: Store in staging
         if: hashFiles('out/*') != ''
         env:

@@ -29,6 +29,8 @@ WIDE_STRIDE = 6
 WIDE_STEPS = 8
 MAX_VALUES = 10_000_000
 WIDE_DEADLINE_S = 28 * 60  # the wide pack is skipped/cut beyond this many seconds of the run
+WIDE_NORTH = 49.5  # every spot abroad lies south of this (Lipno 48.7° N): a smaller box, fewer requests
+WIDE_RUN_HOURS = (0, 6, 12, 18)  # the wide pack is built for every second run only (it is the slow part)
 UA = {'User-Agent': 'windsports.hu GeoSphere open-data reader'}
 LAYERS = {'wind': ['10u', '10v'], 'gust': ['10fg'], 'temperature': ['2t'], 'rain': ['tp'], 'cloud': ['tcc'],
           'pressure': ['msl'], 'dewpoint': ['2t', '2r'], 'cape': ['cape']}
@@ -60,7 +62,7 @@ def latest_reftime():
 def wide_bbox():
     """The wide map area clipped to the model area (a box beyond the dataset is refused)."""
     w = mapgrid.WIDE_BBOX
-    return {'south': max(w['south'], DOMAIN[0] + 0.01), 'north': min(w['north'], DOMAIN[2] - 0.01),
+    return {'south': max(w['south'], DOMAIN[0] + 0.01), 'north': min(w['north'], WIDE_NORTH),
             'west': max(w['west'], DOMAIN[1] + 0.01), 'east': min(w['east'], EAST_LIMIT)}
 
 
@@ -215,7 +217,9 @@ def wide_pack(run, last, failures, deadline=None):
                 failures.append(f'széles:{p}:{h0}h-tól időkeret'); break
             h1 = min(last, h0 + WIDE_STEPS - 1)
             try:
+                t = time.time()
                 lats, lons, leads, data = grid_request(p, run + dt.timedelta(hours=h0), run + dt.timedelta(hours=h1), box)
+                print(f'széles {p} {h0}-{h1}h: {time.time() - t:.0f} s', flush=True)
             except Exception as e:
                 failures.append(f'széles:{p}:{h0}-{h1}h:{str(e)[:60]}'); h0 = h1 + 1; continue
             if crop is None:
@@ -294,8 +298,8 @@ def main(argv=None):
                 mp.add('pressure', minutes, [[None if x is None else x / 100 for x in m['msl']]])
         blob, cat = mp.build()
         mapgrid.write(a.map, blob, cat)
-        print('térkép:', crop.nx, '×', crop.ny, 'pont,', len(blob), 'byte')
-        wide = wide_pack(run, last, failures, t0 + WIDE_DEADLINE_S)
+        print('térkép:', crop.nx, '×', crop.ny, 'pont,', len(blob), 'byte,', round(time.time() - t0), 's', flush=True)
+        wide = wide_pack(run, last, failures, t0 + WIDE_DEADLINE_S) if run.hour in WIDE_RUN_HOURS else None
         if wide:
             blob, cat = wide.build()
             mapgrid.write(mapgrid.region_path(a.map, 'wide'), blob, cat)
