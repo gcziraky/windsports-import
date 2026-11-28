@@ -25,5 +25,25 @@ class GeoSphereTest(unittest.TestCase):
         self.assertEqual(a['dewpoint'][0], 10.0); self.assertEqual(a['cape'], [None, None])
 
 
+    def test_points_outside_the_map_box(self):
+        run = dt.datetime(2026, 11, 28, 3, tzinfo=dt.timezone.utc)
+        spots = [{'lat': 47.0, 'lon': 18.0}, {'lat': 45.8195, 'lon': 10.8335}, {'lat': 41.89, 'lon': 19.3}, {'lat': 43.2555, 'lon': 16.633}]
+        asked = []
+        def fake(points, start, end):
+            asked.append(points)
+            return [0.0, 1.0], {p: [[1.0 + k, 2.0 + k] for k in range(len(points))] for p in geosphere.PARAMS}
+        old = geosphere.point_request; geosphere.point_request = fake
+        try:
+            per_param = {'10u': {0.0: [5.0, None, None, None], 1.0: [6.0, None, None, None]}}
+            n = geosphere.add_points(per_param, spots, run, 1, [])
+        finally:
+            geosphere.point_request = old
+        self.assertEqual(n, 2)  # Garda and Bol; the Hungarian spot is on the grid, Ulcinj outside the model
+        self.assertEqual(asked[0], [spots[1], spots[3]])
+        self.assertEqual(per_param['10u'][0.0], [5.0, 1.0, None, 2.0])
+        self.assertEqual(per_param['10u'][1.0], [6.0, 2.0, None, 3.0])
+        self.assertEqual(per_param['msl'][1.0][3], 3.0)
+
+
 if __name__ == '__main__':
     unittest.main()

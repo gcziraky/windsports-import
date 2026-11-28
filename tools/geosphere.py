@@ -13,6 +13,12 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import mapgrid
 
 API = 'https://dataset.api.hub.geosphere.at/v1/grid/forecast/nwp-v2-1h-1km'
+# Spots outside the map box (Croatian coast, Lake Garda, Lake Como, Lipno, Traunsee …) are read as
+# point time series (nearest model point) from the same run: one extra request per POINT_CHUNK spots.
+POINT_API = 'https://dataset.api.hub.geosphere.at/v1/timeseries/forecast/nwp-v2-1h-1km'
+DOMAIN = (43.002, 5.0317, 51.498, 22.5682)  # south, west, north, east of the model area
+DOMAIN_MARGIN = 0.15  # degrees kept away from the model edge (relaxation zone)
+POINT_CHUNK = 25
 PARAMS = ['10u', '10v', '10fg', '2t', '2r', 'tcc', 'tp', 'msl', 'cape']
 EAST_LIMIT = 22.5  # the dataset ends at 22.57°E; a larger box is refused
 MAP_STRIDE = 1  # full 1 km grid on the map too
@@ -64,6 +70,51 @@ def grid_request(param, start, end):
                 data[data == fill] = float('nan')
             return list(map(float, d.variables['lat'][:])), list(map(float, d.variables['lon'][:])), \
                 [float(x) for x in d.variables['leadtime'][:]], data
+
+
+def in_map_box(s):
+    b = mapgrid.BBOX
+    return b['south'] <= s['lat'] <= b['north'] and b['west'] <= s['lon'] <= min(b['east'], EAST_LIMIT)
+
+
+def in_domain(s):
+    m = DOMAIN_MARGIN
+    return DOMAIN[0] + m <= s['lat'] <= DOMAIN[2] - m and DOMAIN[1] + m <= s['lon'] <= DOMAIN[3] - m
+
+
+def point_request(points, start, end):
+    """All PARAMS for some spots -> (leadtimes in hours, {param: [values per lead] per point})."""
+    q = [('parameters', ','.join(PARAMS))] + [('lat_lon', f"{s['lat']},{s['lon']}") for s in points] + \
+        [('start', start.strftime('%Y-%m-%dT%H:%M')), ('end', end.strftime('%Y-%m-%dT%H:%M'))]
+    j = json.loads(fetch(POINT_API + '?' + urllib.parse.urlencode(q)))
+    times = [dt.datetime.strptime(t[:16], '%Y-%m-%dT%H:%M').replace(tzinfo=dt.timezone.utc) for t in j['timestamps']]
+    leads = [(t - start).total_seconds() / 3600 for t in times]
+    feats = j.get('features') or []
+    if len(feats) != len(points):
+        raise ValueError(f'{len(feats)} pont jött {len(points)} helyett')
+    out = {p: [[None if v is None else float(v) for v in (f['properties']['parameters'].get(p) or {}).get('data', [None] * len(leads))]
+               for f in feats] for p in PARAMS}
+    return leads, out
+
+
+def add_points(per_param, spots, run, last, failures):
+    """Fills per_param[param][lead][spot] for spots outside the map box but inside the model area."""
+    idx = [n for n, s in enumerate(spots) if not in_map_box(s) and in_domain(s)]
+    for c in range(0, len(idx), POINT_CHUNK):
+        chunk = idx[c:c + POINT_CHUNK]
+        try:
+            leads, vals = point_request([spots[n] for n in chunk], run, run + dt.timedelta(hours=last))
+        except Exception as e:
+            failures.append(f'pontok:{str(e)[:80]}'); continue
+        for p in PARAMS:
+            lv = per_param.setdefault(p, {})
+            for i, lead in enumerate(leads):
+                row = lv.setdefault(lead, [None] * len(spots))
+                for k, n in enumerate(chunk):
+                    series = vals[p][k]
+                    row[n] = series[i] if i < len(series) else None
+        time.sleep(0.5)
+    return len(idx)
 
 
 def bilinear(lats, lons, grid2d, lat, lon):
@@ -169,6 +220,7 @@ def main(argv=None):
                     maps.setdefault(lead, {})[p] = [None if not math.isfinite(v) else v for v in crop.take2d(grid2d)]
             time.sleep(0.5)
         per_param[p] = lead_vals
+    extra = add_points(per_param, spots, run, last, failures)
     leads_all = sorted({L for v in per_param.values() for L in v})
     if not leads_all:
         raise SystemExit('AROME-AT: nem jött adat. ' + '; '.join(failures[:4]))
@@ -195,7 +247,7 @@ def main(argv=None):
         blob, cat = mp.build()
         mapgrid.write(a.map, blob, cat)
         print('térkép:', crop.nx, '×', crop.ny, 'pont,', len(blob), 'byte')
-    print('AROME-AT', rid, len(leads_all), 'lépés,', len(spots), 'spot, hibák:', len(failures), failures[:3])
+    print('AROME-AT', rid, len(leads_all), 'lépés,', len(spots), 'spot (ebből', extra, 'pontként), hibák:', len(failures), failures[:3])
     return 0
 
 
