@@ -1,0 +1,22 @@
+# Egyszeri: a külföldi spotok tavainak és a tengerpartnak a partvonala OpenStreetMapből.
+# Kézzel indítható; az eredmény artefaktum (water.json), amit a windsports.hu repóba másolunk.
+name: Shorelines abroad (OSM)
+on:
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - run: pip install shapely
+      - run: python -u tools/water.py water.json
+      - uses: actions/upload-artifact@v4
+        with:
+          name: water
+          path: water.json
