@@ -16,6 +16,8 @@ jobs:
           python-version: '3.12'
       - run: pip install shapely
       - run: python -u tools/water.py water.json
+      # The result also goes into the log (gzip + base64, WATER: lines), for sessions without artifact access.
+      - run: gzip -9c water.json | base64 -w 1000 | sed 's/^/WATER:/'
       - uses: actions/upload-artifact@v4
         with:
           name: water
