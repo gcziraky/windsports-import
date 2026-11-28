@@ -28,6 +28,7 @@ WIDE_PARAMS = ['10u', '10v', '10fg']
 WIDE_STRIDE = 6
 WIDE_STEPS = 8
 MAX_VALUES = 10_000_000
+WIDE_DEADLINE_S = 28 * 60  # the wide pack is skipped/cut beyond this many seconds of the run
 UA = {'User-Agent': 'windsports.hu GeoSphere open-data reader'}
 LAYERS = {'wind': ['10u', '10v'], 'gust': ['10fg'], 'temperature': ['2t'], 'rain': ['tp'], 'cloud': ['tcc'],
           'pressure': ['msl'], 'dewpoint': ['2t', '2r'], 'cape': ['cape']}
@@ -203,12 +204,15 @@ def stored_runs(urls):
     return runs
 
 
-def wide_pack(run, last, failures):
-    """Wind and gust over the wide map area -> MapPack (region 'wide') or None."""
+def wide_pack(run, last, failures, deadline=None):
+    """Wind and gust over the wide map area -> MapPack (region 'wide') or None. Past the deadline
+    (a slow API day) no more requests are made: the pack then ends earlier, the Hungarian one is kept."""
     box, crop, maps = wide_bbox(), None, {}
     for p in WIDE_PARAMS:
         h0 = 0
         while h0 <= last:
+            if deadline and time.time() > deadline:
+                failures.append(f'széles:{p}:{h0}h-tól időkeret'); break
             h1 = min(last, h0 + WIDE_STEPS - 1)
             try:
                 lats, lons, leads, data = grid_request(p, run + dt.timedelta(hours=h0), run + dt.timedelta(hours=h1), box)
@@ -240,6 +244,7 @@ def main(argv=None):
     a = ap.parse_args(argv)
     meta = json.load(open(a.spots, encoding='utf-8'))
     spots = meta['spots']
+    t0 = time.time()
     run, length = latest_reftime()
     rid = run.strftime('%Y%m%d%H')
     if a.skip_url and all(r == rid for r in stored_runs(a.skip_url)):
@@ -290,7 +295,7 @@ def main(argv=None):
         blob, cat = mp.build()
         mapgrid.write(a.map, blob, cat)
         print('térkép:', crop.nx, '×', crop.ny, 'pont,', len(blob), 'byte')
-        wide = wide_pack(run, last, failures)
+        wide = wide_pack(run, last, failures, t0 + WIDE_DEADLINE_S)
         if wide:
             blob, cat = wide.build()
             mapgrid.write(mapgrid.region_path(a.map, 'wide'), blob, cat)
