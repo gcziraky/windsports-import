@@ -16,7 +16,7 @@ class Steps(unittest.TestCase):
         q = urllib.parse.parse_qs(urllib.parse.urlparse(gfs.filter_url(run, 7)).query)
         self.assertEqual(q['file'], ['gfs.t06z.pgrb2.0p25.f007']); self.assertEqual(q['dir'], ['/gfs.20261122/06/atmos'])
         self.assertEqual(q['var_UGRD'], ['on']); self.assertEqual(q['lev_10_m_above_ground'], ['on'])
-        self.assertEqual(q['leftlon'], ['13']); self.assertEqual(q['toplat'], ['51'])
+        self.assertEqual(q['leftlon'], ['8']); self.assertEqual(q['toplat'], ['51'])
 
 
 class Inventory(unittest.TestCase):

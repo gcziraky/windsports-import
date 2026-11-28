@@ -17,7 +17,8 @@ MODEL = 'GFS'
 FILTER = 'https://nomads.ncep.noaa.gov/cgi-bin/filter_gfs_0p25.pl'
 PROD = 'https://nomads.ncep.noaa.gov/pub/data/nccf/com/gfs/prod'
 AWS = 'https://noaa-gfs-bdp-pds.s3.amazonaws.com'
-BOX = {'leftlon': 13, 'rightlon': 25, 'toplat': 51, 'bottomlat': 44}
+# Spot area: the kite spots reach from Lake Como (9.3° E) to the Black Sea (28.6° E) and Ulcinj (41.9° N).
+BOX = {'leftlon': 8, 'rightlon': 30, 'toplat': 51, 'bottomlat': 40.5}
 FIELDS = [('UGRD', '10_m_above_ground'), ('VGRD', '10_m_above_ground'), ('GUST', 'surface'),
           ('TMP', '2_m_above_ground'), ('TCDC', 'entire_atmosphere'), ('APCP', 'surface'),
           ('PRMSL', 'mean_sea_level'), ('CAPE', 'surface')]
