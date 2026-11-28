@@ -25,6 +25,7 @@ MODELS = {
 }
 MAP_VARS = {'u_10m', 'v_10m', 'vmax_10m', 't_2m', 'tot_prec', 'clct', 'pmsl'}
 MAP_STRIDE = {'ICON-D2': 2, 'ICON-EU': 1}  # ICON-D2 map at 0.04° (~4 km), ICON-EU at its native 0.0625°
+WIDE_STRIDE = {'ICON-D2': 3, 'ICON-EU': 1}  # wide map (spots abroad): ICON-D2 at 0.06°, ICON-EU native
 MARGIN = 0.3  # degrees kept away from the edge of a limited-area grid
 DATA_MARGIN = 0.12  # ~9 km (4 ICON-D2 grid cells) of data required around a spot
 UA = {'User-Agent': 'windsports.hu DWD ICON open-data reader'}
@@ -77,9 +78,10 @@ class Grid:
         self.di, self.dj = g('iDirectionIncrementInDegrees'), g('jDirectionIncrementInDegrees')
         self.south_north = g('jScansPositively') == 1
 
-    def crop(self, stride):
+    def crop(self, stride, wide_stride=1):
+        """Crops for the Hungarian and the wide map area (region -> mapgrid.Crop)."""
         lats = [self.lat0 + (j if self.south_north else -j) * self.dj for j in range(self.nj)]
-        return mapgrid.Crop(lats, [self.lon0 + i * self.di for i in range(self.ni)], stride)
+        return mapgrid.region_crops(lats, [self.lon0 + i * self.di for i in range(self.ni)], stride, wide_stride)
 
     def inside(self, lat, lon, margin=0.0):
         lo, hi = sorted((self.lat0, self.lat1))
@@ -116,7 +118,7 @@ def decode(compressed, spots, crop=None):
                 wsum += w
         out.append(acc / wsum if wsum > 0.5 else None)
     if crop:
-        return grid, out, [None if v == missing else float(v) for v in crop.take(vals, grid.ni)]
+        return grid, out, mapgrid.take_regions(crop, vals, grid.ni, lambda xs: [None if v == missing else float(v) for v in xs])
     return grid, out
 
 
@@ -167,8 +169,8 @@ def package(model, run, step_list, data, spots, failures, spots_key):
     }
 
 
-def map_pack(model, run, step_list, maps, crop):
-    pack = mapgrid.MapPack(model, run, crop)
+def map_pack(model, run, step_list, maps, crop, region='hu'):
+    pack = mapgrid.MapPack(model, run, crop, region)
     for k, step in enumerate(step_list):
         minutes, g = step * 60, lambda v: maps[v].get(step)
         if g('u_10m') and g('v_10m'):
@@ -228,7 +230,7 @@ def main(argv=None):
     inside = [s for k, s in enumerate(inside) if all(v is not None for v in probed[k * 5:k * 5 + 5])]
     print(a.model, rid, 'rács', grid.lat0, grid.lon0, '→', grid.lat1, grid.lon1, '·', len(inside), '/', len(spots), 'spot')
     data, maps, failures = {v: {} for v in VARS}, {v: {} for v in MAP_VARS}, []
-    crop = grid.crop(MAP_STRIDE[a.model])
+    crop = grid.crop(MAP_STRIDE[a.model], WIDE_STRIDE[a.model])
 
     def job(var, step):
         st, body = fetch(url(a.model, run, step, var))
@@ -254,9 +256,10 @@ def main(argv=None):
     pack = package(a.model, run, step_list, data, inside, failures, meta['spotsKey'])
     json.dump(pack, open(a.out, 'w', encoding='utf-8'), separators=(',', ':'), ensure_ascii=False)
     if a.map:
-        blob, cat = map_pack(a.model, run, step_list, maps, crop)
-        mapgrid.write(a.map, blob, cat)
-        print('térkép:', crop.nx, '×', crop.ny, 'pont,', len(blob), 'byte')
+        for region, c in crop.items():
+            blob, cat = map_pack(a.model, run, step_list, mapgrid.project(maps, region), c, region)
+            mapgrid.write(mapgrid.region_path(a.map, region), blob, cat)
+            print('térkép', region + ':', c.nx, '×', c.ny, 'pont,', len(blob), 'byte')
     print(a.model, rid, len(step_list), 'lépés, hibák:', len(failures), failures[:5])
     return 0
 

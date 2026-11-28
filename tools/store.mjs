@@ -2,7 +2,8 @@
 //   node tools/store.mjs <deploy config> <dir>
 // <dir>/*.json with a 'spots' object  → KV 'spots:<model>'                 (3 days)
 // <dir>/*.map.bin + *.map.json        → R2 object <model>/<run>.bin (MAPS bucket) and
-//                                       KV 'mapcat:<model>' + 'mapcat:<model>:<run>' (2 days)
+//                                       KV 'mapcat:<model>' + 'mapcat:<model>:<run>' (2 days);
+//                                       the wide pack (region 'wide') under 'mapcat:<model>@wide'
 // The map object is written before its catalog, so a catalog never points at a missing object.
 import {readFileSync,readdirSync,existsSync} from 'node:fs';
 const [config,dir]=process.argv.slice(2);
@@ -24,8 +25,10 @@ for(const f of files.filter(f=>f.endsWith('.map.json'))){
   if(!bucket)throw Error('Nincs MAPS R2-kötés a '+config+' fájlban.');
   await call('/r2/buckets/'+bucket+'/objects/'+cat.object.split('/').map(encodeURIComponent).join('/'),{method:'PUT',headers:{'Content-Type':'application/octet-stream'},body:blob});
   const body=JSON.stringify({...cat,storedAt:new Date().toISOString()});
-  await kvPut('mapcat:'+cat.model+':'+cat.run,body,172800);await kvPut('mapcat:'+cat.model,body,172800);
-  console.log('R2+KV ok: térkép',cat.model,cat.run,blob.length,'byte');}
+  // The wide pack of a model (kite spots abroad) has its own catalog key: mapcat:<model>@wide.
+  const name=cat.model+(cat.region&&cat.region!=='hu'?'@'+cat.region:'');
+  await kvPut('mapcat:'+name+':'+cat.run,body,172800);await kvPut('mapcat:'+name,body,172800);
+  console.log('R2+KV ok: térkép',name,cat.run,blob.length,'byte');}
  catch(e){failed++;console.error(f,e.message);}
 }
 if(failed)process.exit(1);

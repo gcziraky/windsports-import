@@ -86,9 +86,10 @@ _crop = {}
 
 
 def crop_for(ni, nj, lat0, lon0, d=0.1):
+    """Crops for the Hungarian and the wide map area (region -> mapgrid.Crop)."""
     key = (ni, nj, lat0, lon0)
     if key not in _crop:
-        _crop[key] = mapgrid.Crop([lat0 - j * d for j in range(nj)], [lon0 + i * d for i in range(ni)])
+        _crop[key] = mapgrid.region_crops([lat0 - j * d for j in range(nj)], [lon0 + i * d for i in range(ni)])
     return _crop[key]
 
 
@@ -113,8 +114,7 @@ def decode(message, spots, with_map=False):
                 wsum += w
         out.append(acc / wsum if wsum > 0.5 else None)
     if with_map:
-        c = crop_for(ni, nj, lat0, lon0)
-        return out, [None if v == missing else float(v) for v in c.take(vals, ni)]
+        return out, mapgrid.take_regions(crop_for(ni, nj, lat0, lon0), vals, ni, lambda xs: [None if v == missing else float(v) for v in xs])
     return out
 
 
@@ -187,9 +187,9 @@ def package(run, step_list, data, spots, failures, spots_key):
     }
 
 
-def map_pack(run, step_list, maps):
-    crop = next(iter(_crop.values()))
-    pack = mapgrid.MapPack('ECMWF', run, crop)
+def map_pack(run, step_list, maps, crop, region='hu'):
+    """maps[step][param] -> values of one region (see mapgrid.project)."""
+    pack = mapgrid.MapPack('ECMWF', run, crop, region)
     for k, step in enumerate(step_list):
         m, minutes = maps.get(step, {}), step * 60
         if '10u' in m and '10v' in m:
@@ -246,9 +246,10 @@ def main(argv=None):
     pack = package(run, step_list, data, spots, failures, spots_key)
     json.dump(pack, open(a.out, 'w', encoding='utf-8'), separators=(',', ':'), ensure_ascii=False)
     if a.map:
-        blob, cat = map_pack(run, step_list, maps)
-        mapgrid.write(a.map, blob, cat)
-        print('térkép:', len(blob), 'byte,', sum(len(v) for v in cat['chunks'].values()), 'mező')
+        for region, crop in next(iter(_crop.values())).items():
+            blob, cat = map_pack(run, step_list, mapgrid.project(maps, region), crop, region)
+            mapgrid.write(mapgrid.region_path(a.map, region), blob, cat)
+            print('térkép', region + ':', crop.nx, '×', crop.ny, 'pont,', len(blob), 'byte,', sum(len(v) for v in cat['chunks'].values()), 'mező')
     print('ECMWF', pack['run'], len(step_list), 'lépés,', len(spots), 'spot, hibák:', len(failures))
     return 0
 

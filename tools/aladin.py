@@ -133,6 +133,21 @@ class RegularGrid:
         self.lons = [round(self.lon + i * step, 6) for _ in range(self.ny) for i in range(self.nx)]
 
 
+class RegionGrids:
+    """The Hungarian map grid (0.025°) and the wide one (0.05°) as one list of points, so a single
+    nearest-neighbour index fills both; region(r) gives the grid and the slice of its points."""
+
+    def __init__(self, hu_step=0.025, wide_step=0.05):
+        self.grids = {'hu': RegularGrid(mapgrid.BBOX, hu_step), 'wide': RegularGrid(mapgrid.WIDE_BBOX, wide_step)}
+        self.lats, self.lons, self.slices, at = [], [], {}, 0
+        for r, g in self.grids.items():
+            self.lats += g.lats; self.lons += g.lons
+            self.slices[r] = slice(at, at + len(g.lats)); at += len(g.lats)
+
+    def region(self, r):
+        return self.grids[r], self.slices[r]
+
+
 def unit_xyz(lats, lons):
     la, lo = np.radians(np.asarray(lats, dtype=np.float64)), np.radians(np.asarray(lons, dtype=np.float64))
     return np.column_stack([np.cos(la) * np.cos(lo), np.cos(la) * np.sin(lo), np.sin(la)])
@@ -242,9 +257,9 @@ def package(run, steps, data, spots, failures, spots_key):
     }
 
 
-def map_pack(run, steps, maps, grid):
+def map_pack(run, steps, maps, grid, region='hu'):
     """maps[var][step] -> numpy arrays on the regular grid; same layers and units as the other models."""
-    pack = mapgrid.MapPack(MODEL, run, grid)
+    pack = mapgrid.MapPack(MODEL, run, grid, region)
     m = lambda var, st: (maps.get(var) or {}).get(st)
     for k, st in enumerate(steps):
         minutes = st * 60
@@ -311,7 +326,7 @@ def main(argv=None):
 
     # The wind speed file first: its grid decides which spots are inside the model area.
     first = get('CLSWIND_SPEED')
-    grid = RegularGrid() if a.map else None
+    grid = RegionGrids() if a.map else None
     weights, speed, map_idx, speed_map = read_file(first, spots, probe=a.probe, grid=grid)
     maps = {'speed': speed_map}
     os.remove(first)
@@ -345,9 +360,14 @@ def main(argv=None):
     pack = package(run, steps, data, inside, failures, meta['spotsKey'])
     json.dump(pack, open(a.out, 'w', encoding='utf-8'), separators=(',', ':'), ensure_ascii=False)
     if grid is not None:
-        blob, cat = map_pack(run, steps, maps, grid)
-        mapgrid.write(a.map, blob, cat)
-        print('térkép:', grid.nx, '×', grid.ny, 'pont,', len(blob), 'byte')
+        for region in mapgrid.REGIONS:
+            g, part = grid.region(region)
+            sliced = {var: {st: arr[part] for st, arr in per_step.items()} for var, per_step in maps.items() if per_step}
+            if region != 'hu' and not any(np.isfinite(arr).any() for per_step in sliced.values() for arr in per_step.values()):
+                continue
+            blob, cat = map_pack(run, steps, sliced, g, region)
+            mapgrid.write(mapgrid.region_path(a.map, region), blob, cat)
+            print('térkép', region + ':', g.nx, '×', g.ny, 'pont,', len(blob), 'byte')
     print(MODEL, rid, len(steps), 'lépés', steps[:3], '…', steps[-3:], '· hibák:', failures[:5], '·', round(time.time() - t0), 's')
     if a.probe and inside:
         s = inside[0]['id']

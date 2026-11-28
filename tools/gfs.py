@@ -149,9 +149,9 @@ def decode(body, spots, want_map=False):
                 row.append(acc / wsum if wsum > 0.5 else None)
             mapvals = None
             if want_map:
-                crop = grid.crop(1)
-                mapvals = [None if v == missing else float(v) for v in crop.take(vals, grid.ni)]
-                CROP[0] = crop
+                crops = grid.crop(1)
+                mapvals = mapgrid.take_regions(crops, vals, grid.ni, lambda xs: [None if v == missing else float(v) for v in xs])
+                CROP[0] = crops
             eccodes.codes_set(h, 'stepUnits', 'h')
             out[name] = (row, int(eccodes.codes_get(h, 'startStep')), int(eccodes.codes_get(h, 'endStep')), mapvals)
         finally:
@@ -159,12 +159,12 @@ def decode(body, spots, want_map=False):
     return out
 
 
-CROP = [None]  # map window of the global grid (the same for every message)
+CROP = [None]  # map windows of the global grid, region -> Crop (the same for every message)
 
 
-def map_pack(run, step_list, data, crop):
-    """data[step][name] -> (spot values, start, end, map values); same layers and units as the other models."""
-    pack = mapgrid.MapPack(MODEL, run, crop)
+def map_pack(run, step_list, data, crop, region='hu'):
+    """data[step][name] -> (spot values, start, end, map values of one region); same layers and units as the other models."""
+    pack = mapgrid.MapPack(MODEL, run, crop, region)
     m = lambda st, name: (data.get(st, {}).get(name) or (None, 0, 0, None))[3]
     for st in step_list:
         minutes = st * 60
@@ -295,9 +295,10 @@ def main(argv=None):
     pack = package(run, step_list, data, spots, failures, meta['spotsKey'])
     json.dump(pack, open(a.out, 'w', encoding='utf-8'), separators=(',', ':'), ensure_ascii=False)
     if a.map and CROP[0] is not None:
-        blob, cat = map_pack(run, step_list, data, CROP[0])
-        mapgrid.write(a.map, blob, cat)
-        print('térkép:', CROP[0].nx, '×', CROP[0].ny, 'pont,', len(blob), 'byte')
+        for region, crop in CROP[0].items():
+            blob, cat = map_pack(run, step_list, mapgrid.project(data, region), crop, region)
+            mapgrid.write(mapgrid.region_path(a.map, region), blob, cat)
+            print('térkép', region + ':', crop.nx, '×', crop.ny, 'pont,', len(blob), 'byte')
     s0 = spots[0]['id']
     print(MODEL, rid, len(step_list), 'lépés,', len(spots), 'spot, hibák:', len(failures), failures[:3], '·', round(time.time() - t0), 's')
     print('minta', s0, pack['spots'][s0]['wind']['speed'][:8], pack['spots'][s0]['gust'][:8], pack['spots'][s0]['rain'][:8])

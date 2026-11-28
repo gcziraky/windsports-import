@@ -15,6 +15,53 @@ import datetime as dt, gzip, json, math
 
 # Map area: Hungary with a margin, plus Fertő and the Slovak spots.
 BBOX = {'south': 45.3, 'north': 49.0, 'west': 15.8, 'east': 23.2}
+# Wide map area for the kite spots abroad (Lake Como to the Black Sea, Ulcinj to Lipno), stored as a
+# second, coarser pack per model: catalog 'mapcat:<model>@wide', object '<model>@wide/<run>.bin'.
+WIDE_BBOX = {'south': 40.6, 'north': 51.4, 'west': 8.0, 'east': 29.8}
+REGIONS = ('hu', 'wide')
+REGION_BBOX = {'hu': BBOX, 'wide': WIDE_BBOX}
+
+
+class Regional(tuple):
+    """Map values of one field for every region, in REGIONS order (None where a region is not covered)."""
+
+
+def region_crops(lats, lons, stride=1, wide_stride=1):
+    """Crops of one model grid: the Hungarian map area always, the wide area where the grid reaches it."""
+    out = {'hu': Crop(lats, lons, stride, BBOX)}
+    try:
+        out['wide'] = Crop(lats, lons, wide_stride, WIDE_BBOX)
+    except ValueError:
+        pass
+    return out
+
+
+def take_regions(crops, flat, ni, convert=lambda values: values):
+    return Regional(convert(crops[r].take(flat, ni)) if r in crops else None for r in REGIONS)
+
+
+def take2d_regions(crops, grid, convert=lambda values: values):
+    return Regional(convert(crops[r].take2d(grid)) if r in crops else None for r in REGIONS)
+
+
+def project(obj, region):
+    """The same structure with every Regional replaced by the values of one region."""
+    if isinstance(obj, Regional):
+        return obj[REGIONS.index(region)]
+    if isinstance(obj, dict):
+        return {k: project(v, region) for k, v in obj.items()}
+    if type(obj) is tuple:
+        return tuple(project(v, region) for v in obj)
+    return obj
+
+
+def region_path(prefix, region):
+    """out/ECMWF.map -> out/ECMWF-wide.map for the wide pack (the store job reads every *.map.json)."""
+    if region == 'hu':
+        return prefix
+    return prefix[:-4] + '-' + region + '.map' if prefix.endswith('.map') else prefix + '-' + region
+
+
 LAYER_VARIABLES = {'wind': ['u10', 'v10'], 'gust': ['gust'], 'temperature': ['t2m'], 'rain': ['rate'], 'cloud': ['tcc'],
                    'pressure': ['msl'], 'wind850': ['u850', 'v850']}
 LAYER_UNITS = {'wind': ['m s-1', 'm s-1'], 'gust': ['m s-1'], 'temperature': ['degC'], 'rain': ['mm h-1'], 'cloud': ['%'],
@@ -69,8 +116,8 @@ def clean(values, digits, missing=None):
 
 
 class MapPack:
-    def __init__(self, model, run, crop):
-        self.model, self.run, self.crop = model, run, crop  # run: aware datetime
+    def __init__(self, model, run, crop, region='hu'):
+        self.model, self.run, self.crop, self.region = model, run, crop, region  # run: aware datetime
         self.fields = {}  # (layer, minutes) -> list of value arrays
 
     def add(self, layer, minutes, arrays):
@@ -97,8 +144,9 @@ class MapPack:
             layers.setdefault(layer, {'times': [], 'variables': LAYER_VARIABLES[layer]})['times'].append(minutes)
         for d in layers.values():
             d['times'].sort()
-        key = f'{self.model}/{run_id}.bin'
-        catalog = {'model': self.model, 'run': run_id, 'runTime': run_time, 'object': key, 'layers': layers,
+        suffix = '' if self.region == 'hu' else '@' + self.region
+        key = f'{self.model}{suffix}/{run_id}.bin'
+        catalog = {'model': self.model, 'region': self.region, 'run': run_id, 'runTime': run_time, 'object': key, 'layers': layers,
                    'chunks': chunks, 'grid': {'nx': self.crop.nx, 'ny': self.crop.ny, 'dx': self.crop.dx, 'dy': self.crop.dy}}
         return bytes(blob), catalog
 

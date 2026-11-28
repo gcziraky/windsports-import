@@ -22,6 +22,12 @@ POINT_CHUNK = 25
 PARAMS = ['10u', '10v', '10fg', '2t', '2r', 'tcc', 'tp', 'msl', 'cape']
 EAST_LIMIT = 22.5  # the dataset ends at 22.57°E; a larger box is refused
 MAP_STRIDE = 1  # full 1 km grid on the map too
+# Wide map (spots abroad): wind and gust only, the model area inside mapgrid.WIDE_BBOX, every 6th
+# point (about 5.4 × 8 km). A request may hold 10 million values: WIDE_STEPS hours per request.
+WIDE_PARAMS = ['10u', '10v', '10fg']
+WIDE_STRIDE = 6
+WIDE_STEPS = 8
+MAX_VALUES = 10_000_000
 UA = {'User-Agent': 'windsports.hu GeoSphere open-data reader'}
 LAYERS = {'wind': ['10u', '10v'], 'gust': ['10fg'], 'temperature': ['2t'], 'rain': ['tp'], 'cloud': ['tcc'],
           'pressure': ['msl'], 'dewpoint': ['2t', '2r'], 'cape': ['cape']}
@@ -50,10 +56,17 @@ def latest_reftime():
     return dt.datetime.strptime(meta['last_forecast_reftime'][:16], '%Y-%m-%dT%H:%M').replace(tzinfo=dt.timezone.utc), meta['forecast_length']
 
 
-def grid_request(param, start, end):
+def wide_bbox():
+    """The wide map area clipped to the model area (a box beyond the dataset is refused)."""
+    w = mapgrid.WIDE_BBOX
+    return {'south': max(w['south'], DOMAIN[0] + 0.01), 'north': min(w['north'], DOMAIN[2] - 0.01),
+            'west': max(w['west'], DOMAIN[1] + 0.01), 'east': min(w['east'], EAST_LIMIT)}
+
+
+def grid_request(param, start, end, bbox=None):
     """One parameter for valid times start..end (inclusive), NetCDF -> (lats, lons, leadtimes, values[t][j][i])."""
     import netCDF4
-    b = mapgrid.BBOX
+    b = bbox or mapgrid.BBOX
     east = min(b['east'], EAST_LIMIT)
     q = urllib.parse.urlencode({'parameters': param, 'bbox': f"{b['south']},{b['west']},{b['north']},{east}",
                                 'start': start.strftime('%Y-%m-%dT%H:%M'), 'end': end.strftime('%Y-%m-%dT%H:%M'),
@@ -190,6 +203,36 @@ def stored_runs(urls):
     return runs
 
 
+def wide_pack(run, last, failures):
+    """Wind and gust over the wide map area -> MapPack (region 'wide') or None."""
+    box, crop, maps = wide_bbox(), None, {}
+    for p in WIDE_PARAMS:
+        h0 = 0
+        while h0 <= last:
+            h1 = min(last, h0 + WIDE_STEPS - 1)
+            try:
+                lats, lons, leads, data = grid_request(p, run + dt.timedelta(hours=h0), run + dt.timedelta(hours=h1), box)
+            except Exception as e:
+                failures.append(f'széles:{p}:{h0}-{h1}h:{str(e)[:60]}'); h0 = h1 + 1; continue
+            if crop is None:
+                crop = mapgrid.Crop(lats, lons, WIDE_STRIDE, mapgrid.WIDE_BBOX)
+            for k, lead in enumerate(leads):
+                maps.setdefault(lead, {})[p] = [None if not math.isfinite(v) else v for v in crop.take2d(data[k])]
+            del data
+            h0 = h1 + 1
+            time.sleep(0.5)
+    if crop is None:
+        return None
+    mp = mapgrid.MapPack('AROME-AT', run, crop, 'wide')
+    for lead in sorted(maps):
+        m, minutes = maps[lead], int(lead * 60)
+        if '10u' in m and '10v' in m:
+            mp.add('wind', minutes, [m['10u'], m['10v']])
+        if lead and '10fg' in m:
+            mp.add('gust', minutes, [m['10fg']])
+    return mp
+
+
 def main(argv=None):
     ap = argparse.ArgumentParser()
     ap.add_argument('spots'); ap.add_argument('out')
@@ -247,6 +290,11 @@ def main(argv=None):
         blob, cat = mp.build()
         mapgrid.write(a.map, blob, cat)
         print('térkép:', crop.nx, '×', crop.ny, 'pont,', len(blob), 'byte')
+        wide = wide_pack(run, last, failures)
+        if wide:
+            blob, cat = wide.build()
+            mapgrid.write(mapgrid.region_path(a.map, 'wide'), blob, cat)
+            print('széles térkép:', wide.crop.nx, '×', wide.crop.ny, 'pont,', len(blob), 'byte')
     print('AROME-AT', rid, len(leads_all), 'lépés,', len(spots), 'spot (ebből', extra, 'pontként), hibák:', len(failures), failures[:3])
     return 0
 
