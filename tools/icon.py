@@ -339,6 +339,10 @@ def main(argv=None):
                 failures.append(str(e)[:120])
     pack = package(a.model, run, step_list, data, inside, failures, meta['spotsKey'])
     json.dump(pack, open(a.out, 'w', encoding='utf-8'), separators=(',', ':'), ensure_ascii=False)
+    for sid in ('balatonszeplak', 'tatai-to', 'premantura'):  # sanity line in the job log
+        sp = pack['spots'].get(sid)
+        if sp:
+            print('minta', sid, 'szél', sp['wind']['speed'][:7], 'irány', sp['wind']['dir'][:7], 'T', (sp.get('temperature') or sp.get('temp') or [])[:4], flush=True)
     if a.map:
         for region, c in crop.items():
             blob, cat = map_pack(a.model, run, step_list, mapgrid.project(maps, region), c, region)
