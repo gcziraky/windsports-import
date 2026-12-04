@@ -9,7 +9,7 @@ model is a relaxation zone) are left out of the package.
 
 Usage: python tools/icon.py ICON-D2 spots.json out.json [--run YYYYMMDDHH] [--skip-url URL ...]
 """
-import argparse, bz2, concurrent.futures as cf, datetime as dt, json, math, os, sys, time, urllib.error, urllib.request
+import argparse, bz2, threading, concurrent.futures as cf, datetime as dt, json, math, os, sys, time, urllib.error, urllib.request
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import mapgrid
@@ -74,6 +74,15 @@ def latest_run(model, now=None):
 class Grid:
     """Regular lat-lon grid of one GRIB message; either scanning direction."""
 
+    @classmethod
+    def regular(cls, south, west, nj, ni, step):
+        self = cls.__new__(cls)
+        self.ni, self.nj, self.di, self.dj = ni, nj, step, step
+        self.lat0, self.lon0 = south, west
+        self.lat1, self.lon1 = south + (nj - 1) * step, west + (ni - 1) * step
+        self.south_north = True
+        return self
+
     def __init__(self, h, eccodes):
         g = lambda k: eccodes.codes_get(h, k)
         self.ni, self.nj = g('Ni'), g('Nj')
@@ -105,16 +114,83 @@ class Grid:
         return out
 
 
+# Since 2026-12 DWD publishes ICON on the native icosahedral grid only. The cells are resampled
+# onto a virtual regular lat-lon grid around the map areas (inverse-distance mean of the 3 nearest
+# cells; points farther than ~1.5 cells from any cell, i.e. outside the model area, stay missing),
+# so the spot and map code below works on a regular grid exactly as before.
+REGRID = {'ICON-D2': 0.02, 'ICON-EU': 0.0625}   # virtual grid step (≈ native resolution), degrees
+NATIVE_KM = {'ICON-D2': 2.2, 'ICON-EU': 6.5}
+REGRID_BOX = {'south': 40.0, 'north': 52.0, 'west': 7.5, 'east': 30.5}  # wide map area + margin
+_remap, _remap_lock, CURRENT = None, threading.Lock(), {}
+
+
+class Remap:
+    def __init__(self, clat, clon, model):
+        import numpy as np
+        from scipy.spatial import cKDTree
+        clat, clon = np.asarray(clat, float), np.asarray(clon, float)
+        if np.nanmax(np.abs(clat)) < 1.6:  # radians
+            clat, clon = np.degrees(clat), np.degrees(clon)
+        xyz = lambda la, lo: np.stack([np.cos(np.radians(la)) * np.cos(np.radians(lo)),
+                                       np.cos(np.radians(la)) * np.sin(np.radians(lo)), np.sin(np.radians(la))], -1)
+        step, b = REGRID[model], REGRID_BOX
+        nj, ni = int(round((b['north'] - b['south']) / step)) + 1, int(round((b['east'] - b['west']) / step)) + 1
+        self.grid = Grid.regular(b['south'], b['west'], nj, ni, step)
+        la = b['south'] + np.arange(nj) * step
+        lo = b['west'] + np.arange(ni) * step
+        LA, LO = np.meshgrid(la, lo, indexing='ij')
+        dist, self.idx = cKDTree(xyz(clat, clon)).query(xyz(LA.ravel(), LO.ravel()), k=3)
+        km = dist * 6371.0
+        w = 1.0 / np.maximum(km, 0.05)
+        self.w = w / w.sum(1, keepdims=True)
+        self.outside = km[:, 0] > 1.5 * NATIVE_KM[model]
+        self.ncells = len(clat)
+
+    def apply(self, vals, missing):
+        import numpy as np
+        v = np.asarray(vals, float)
+        if len(v) != self.ncells:
+            raise ValueError(f'cellaszám eltér: {len(v)} ≠ {self.ncells}')
+        v = np.where((v == missing) | ~np.isfinite(v), np.nan, v)
+        out = (v[self.idx] * self.w).sum(1)
+        out[self.outside] = np.nan
+        return out
+
+
+def remap_for(model, run):
+    """Cell coordinates (CLAT/CLON) of the run, fetched once per process."""
+    global _remap
+    with _remap_lock:
+        if _remap is None:
+            import eccodes
+            coords = []
+            for var in ('clat', 'clon'):
+                st, body = fetch(url(model, run, 0, var))
+                if st != 200:
+                    raise SystemExit(f'{model}: hiányzik a {var.upper()} cellakoordináta-fájl.')
+                h = eccodes.codes_new_from_message(body)
+                try:
+                    coords.append(eccodes.codes_get_values(h))
+                finally:
+                    eccodes.codes_release(h)
+            _remap = Remap(coords[0], coords[1], model)
+            print(model, 'natív rács:', _remap.ncells, 'cella →', _remap.grid.nj, '×', _remap.grid.ni, 'pont', flush=True)
+        return _remap
+
+
 def decode(compressed, spots, crop=None):
     import eccodes  # only needed in the importer job, not in the unit tests
     h = eccodes.codes_new_from_message(bz2.decompress(compressed) if compressed[:3] == b'BZh' else compressed)
-    if eccodes.codes_get(h, 'gridType') != 'regular_ll':
-        grid_type = eccodes.codes_get(h, 'gridType'); eccodes.codes_release(h)
-        raise ValueError('nem szabályos lat-lon rács: ' + grid_type)
     try:
-        grid, missing, vals = Grid(h, eccodes), eccodes.codes_get(h, 'missingValue'), eccodes.codes_get_values(h)
+        grid_type, missing, vals = eccodes.codes_get(h, 'gridType'), eccodes.codes_get(h, 'missingValue'), eccodes.codes_get_values(h)
+        grid = Grid(h, eccodes) if grid_type == 'regular_ll' else None
     finally:
         eccodes.codes_release(h)
+    if grid is None:
+        if grid_type != 'unstructured_grid':
+            raise ValueError('ismeretlen rács: ' + grid_type)
+        r = remap_for(CURRENT['model'], CURRENT['run'])
+        grid, vals = r.grid, r.apply(vals, missing)
     out = []
     for s in spots:
         acc = wsum = 0.0
@@ -125,7 +201,7 @@ def decode(compressed, spots, crop=None):
                 wsum += w
         out.append(acc / wsum if wsum > 0.5 else None)
     if crop:
-        return grid, out, mapgrid.take_regions(crop, vals, grid.ni, lambda xs: [None if v == missing else float(v) for v in xs])
+        return grid, out, mapgrid.take_regions(crop, vals, grid.ni, lambda xs: [None if v == missing or v != v else float(v) for v in xs])
     return grid, out
 
 
@@ -222,6 +298,7 @@ def main(argv=None):
     if a.skip_url and all(r == rid for r in stored_runs(a.skip_url)):
         print(a.model, rid, 'már tárolva.'); return 0
     step_list, spots = MODELS[a.model]['steps'], meta['spots']
+    CURRENT.update(model=a.model, run=run)
     # The grid comes from the first file; spots outside the model area are dropped.
     status, first = fetch(url(a.model, run, step_list[0], 'u_10m'))
     if status != 200:
