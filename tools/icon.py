@@ -2,8 +2,9 @@
 the same shape as src/forecast.mjs extractSpotForecast(), stored in KV under 'spots:ICON-D2' /
 'spots:ICON-EU'.
 
-Every variable and time step is its own small bzip2-compressed GRIB2 file on the regular
-lat-lon grid. Spots outside the model area (with a safety margin, the edge of a limited-area
+Every variable and time step is its own GRIB2 file on the regular lat-lon grid. Since
+2026-12-03 DWD publishes them under weather/nwp/v1/m/<model>/p/<VAR>/r/<run ISO>/s/PT<step>H00M.grib2
+(uncompressed); the old icon-d2/grib/... tree with bzip2 files is gone. Spots outside the model area (with a safety margin, the edge of a limited-area
 model is a relaxation zone) are left out of the package.
 
 Usage: python tools/icon.py ICON-D2 spots.json out.json [--run YYYYMMDDHH] [--skip-url URL ...]
@@ -13,15 +14,13 @@ import argparse, bz2, concurrent.futures as cf, datetime as dt, json, math, os, 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import mapgrid
 
-BASE = 'https://opendata.dwd.de/weather/nwp'
+BASE = 'https://opendata.dwd.de/weather/nwp/v1/m'
 VARS = ['u_10m', 'v_10m', 'vmax_10m', 't_2m', 'td_2m', 'tot_prec', 'clct', 'pmsl', 'cape_ml']
 LAYERS = {'wind': ['u_10m', 'v_10m'], 'gust': ['vmax_10m'], 'temperature': ['t_2m'], 'rain': ['tot_prec'],
           'cloud': ['clct'], 'pressure': ['pmsl'], 'dewpoint': ['td_2m'], 'cape': ['cape_ml']}
 MODELS = {
-    'ICON-D2': {'dir': 'icon-d2', 'runs': range(0, 24, 3), 'steps': list(range(0, 49)),
-                'file': 'icon-d2_germany_regular-lat-lon_single-level_{run}_{step:03d}_2d_{var}.grib2.bz2'},
-    'ICON-EU': {'dir': 'icon-eu', 'runs': range(0, 24, 6), 'steps': list(range(0, 79)) + list(range(81, 121, 3)),
-                'file': 'icon-eu_europe_regular-lat-lon_single-level_{run}_{step:03d}_{VAR}.grib2.bz2'},
+    'ICON-D2': {'dir': 'icon-d2', 'runs': range(0, 24, 3), 'steps': list(range(0, 49))},
+    'ICON-EU': {'dir': 'icon-eu', 'runs': range(0, 24, 6), 'steps': list(range(0, 79)) + list(range(81, 121, 3))},
 }
 MAP_VARS = {'u_10m', 'v_10m', 'vmax_10m', 't_2m', 'tot_prec', 'clct', 'pmsl'}
 MAP_STRIDE = {'ICON-D2': 2, 'ICON-EU': 1}  # ICON-D2 map at 0.04° (~4 km), ICON-EU at its native 0.0625°
@@ -33,8 +32,7 @@ UA = {'User-Agent': 'windsports.hu DWD ICON open-data reader'}
 
 def url(model, run, step, var):
     m = MODELS[model]
-    name = m['file'].format(run=run.strftime('%Y%m%d%H'), step=step, var=var, VAR=var.upper())
-    return f"{BASE}/{m['dir']}/grib/{run.strftime('%H')}/{var}/{name}"
+    return f"{BASE}/{m['dir']}/p/{var.upper()}/r/{run.strftime('%Y-%m-%dT%H')}%3A00/s/PT{step:03d}H00M.grib2"
 
 
 def fetch(u, tries=4, method='GET'):
@@ -70,16 +68,6 @@ def latest_run(model, now=None):
     # Which file is missing tells whether DWD is late, dropped a variable or renamed its files.
     for r, missing in tried:
         print(model, r.strftime('%Y%m%d%H'), 'hiányzik:', missing, url(model, r, m['steps'][-1], next(iter(missing), VARS[0])), flush=True)
-    # And what DWD actually publishes there now (directory listings), in case paths or names changed.
-    import re as _re
-    for path in ('https://opendata.dwd.de/', 'https://opendata.dwd.de/weather/', f"{BASE}/", f"{BASE}/{m['dir']}/", f"{BASE}/{m['dir']}/grib/", f"{BASE}/{m['dir']}/grib/{tried[0][0].strftime('%H')}/",
-                 f"{BASE}/{m['dir']}/grib/{tried[0][0].strftime('%H')}/u_10m/"):
-        try:
-            code, body = fetch(path)
-            names = _re.findall(r'href="([^"?/][^"]*)"', body.decode('utf-8', 'replace'))
-            print('lista', path, code, len(names), names[:40], flush=True)
-        except Exception as e:
-            print('lista', path, 'hiba', e, flush=True)
     raise SystemExit(model + ': nincs teljes futás.')
 
 
@@ -119,7 +107,10 @@ class Grid:
 
 def decode(compressed, spots, crop=None):
     import eccodes  # only needed in the importer job, not in the unit tests
-    h = eccodes.codes_new_from_message(bz2.decompress(compressed))
+    h = eccodes.codes_new_from_message(bz2.decompress(compressed) if compressed[:3] == b'BZh' else compressed)
+    if eccodes.codes_get(h, 'gridType') != 'regular_ll':
+        grid_type = eccodes.codes_get(h, 'gridType'); eccodes.codes_release(h)
+        raise ValueError('nem szabályos lat-lon rács: ' + grid_type)
     try:
         grid, missing, vals = Grid(h, eccodes), eccodes.codes_get(h, 'missingValue'), eccodes.codes_get_values(h)
     finally:

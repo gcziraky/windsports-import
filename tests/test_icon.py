@@ -20,10 +20,10 @@ def d2_grid():
 class IconTest(unittest.TestCase):
     def test_urls(self):
         run = dt.datetime(2026, 11, 20, 12, tzinfo=dt.timezone.utc)
-        self.assertEqual(icon.url('ICON-D2', run, 7, 'u_10m'), 'https://opendata.dwd.de/weather/nwp/icon-d2/grib/12/u_10m/'
-                         'icon-d2_germany_regular-lat-lon_single-level_2026112012_007_2d_u_10m.grib2.bz2')
-        self.assertTrue(icon.url('ICON-EU', run, 81, 'vmax_10m').endswith('/icon-eu/grib/12/vmax_10m/'
-                        'icon-eu_europe_regular-lat-lon_single-level_2026112012_081_VMAX_10M.grib2.bz2'))
+        self.assertEqual(icon.url('ICON-D2', run, 7, 'u_10m'), 'https://opendata.dwd.de/weather/nwp/v1/m/icon-d2/p/U_10M/r/'
+                         '2026-11-20T12%3A00/s/PT007H00M.grib2')
+        self.assertTrue(icon.url('ICON-EU', run, 81, 'vmax_10m').endswith('/v1/m/icon-eu/p/VMAX_10M/r/'
+                        '2026-11-20T12%3A00/s/PT081H00M.grib2'))
         self.assertEqual(icon.MODELS['ICON-EU']['steps'][-1], 120); self.assertNotIn(79, icon.MODELS['ICON-EU']['steps'])
 
     def test_d2_area_and_weights(self):
