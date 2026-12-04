@@ -1,18 +1,21 @@
 """Diagnostics: walk the DWD open data tree under weather/nwp/v1 towards the ICON files (prints listings)."""
-import re, sys, urllib.request
+import re, urllib.request
 UA={'User-Agent':'windsports.hu DWD ICON open-data reader'}
 def ls(u):
     try:
         with urllib.request.urlopen(urllib.request.Request(u,headers=UA),timeout=60) as r: b=r.read().decode('utf-8','replace')
-    except Exception as e: return None
+    except Exception as e: print('ERR',u,e); return None
     return [n for n in re.findall(r'href="([^"?]+)"',b) if not n.startswith('../') and not n.startswith('/')]
-root='https://opendata.dwd.de/weather/nwp/v1/'
-def walk(u,depth,want):
-    names=ls(u)
-    if names is None: print('ERR',u);return
-    print(u,len(names),names[:25],flush=True)
-    if depth==0: return
-    dirs=[n for n in names if n.endswith('/')]
-    pick=[d for d in dirs if re.search(want,d,re.I)] or dirs[:1]
-    for d in pick[:3]: walk(u+d,depth-1,want)
-walk(root,6,r'icon-?d2|icon-?eu|u_10m|10u|grib|^\d|latest|single|regular')
+for model,var in (('icon-d2','U_10M'),('icon-eu','U_10M'),('icon-d2','VMAX_10M'),('icon-eu','T_2M')):
+    u=f'https://opendata.dwd.de/weather/nwp/v1/m/{model}/p/{var}/r/'
+    runs=ls(u) or []
+    print(u,runs,flush=True)
+    if not runs: continue
+    u+=runs[-2]
+    for _ in range(6):
+        names=ls(u)
+        if names is None: break
+        print(u,len(names),names[:12],names[-3:],flush=True)
+        dirs=[n for n in names if n.endswith('/')]
+        if not dirs: break
+        u+=dirs[0]
