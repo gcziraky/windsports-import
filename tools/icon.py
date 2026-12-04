@@ -60,10 +60,16 @@ def latest_run(model, now=None):
     run = now.replace(minute=0, second=0, microsecond=0)
     while run.hour not in m['runs']:
         run -= dt.timedelta(hours=1)
+    tried = []
     for _ in range(6):
-        if all(fetch(url(model, run, m['steps'][-1], v), method='HEAD')[0] == 200 for v in VARS):
+        status = {v: fetch(url(model, run, m['steps'][-1], v), method='HEAD')[0] for v in VARS}
+        if all(code == 200 for code in status.values()):
             return run
+        tried.append((run, {v: c for v, c in status.items() if c != 200}))
         run -= dt.timedelta(hours=m['runs'].step)
+    # Which file is missing tells whether DWD is late, dropped a variable or renamed its files.
+    for r, missing in tried:
+        print(model, r.strftime('%Y%m%d%H'), 'hiányzik:', missing, url(model, r, m['steps'][-1], next(iter(missing), VARS[0])), flush=True)
     raise SystemExit(model + ': nincs teljes futás.')
 
 
