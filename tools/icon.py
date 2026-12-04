@@ -70,6 +70,16 @@ def latest_run(model, now=None):
     # Which file is missing tells whether DWD is late, dropped a variable or renamed its files.
     for r, missing in tried:
         print(model, r.strftime('%Y%m%d%H'), 'hiányzik:', missing, url(model, r, m['steps'][-1], next(iter(missing), VARS[0])), flush=True)
+    # And what DWD actually publishes there now (directory listings), in case paths or names changed.
+    import re as _re
+    for path in (f"{BASE}/{m['dir']}/", f"{BASE}/{m['dir']}/grib/", f"{BASE}/{m['dir']}/grib/{tried[0][0].strftime('%H')}/",
+                 f"{BASE}/{m['dir']}/grib/{tried[0][0].strftime('%H')}/u_10m/"):
+        try:
+            code, body = fetch(path)
+            names = _re.findall(r'href="([^"?/][^"]*)"', body.decode('utf-8', 'replace'))
+            print('lista', path, code, len(names), names[:6], names[-3:], flush=True)
+        except Exception as e:
+            print('lista', path, 'hiba', e, flush=True)
     raise SystemExit(model + ': nincs teljes futás.')
 
 
